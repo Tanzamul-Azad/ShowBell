@@ -1,6 +1,7 @@
 // Only a confirmed ShowBell request can open a job. Serialize tab/alert events so
 // two windows cannot independently obtain permission to submit the same show.
-const cinema="https://starcineplex.com", desk="https://showbell.pages.dev";
+importScripts("armed.js");
+const cinema="https://starcineplex.com", desk="https://showbell.pages.dev", api="https://api.kichole.com";
 const session=chrome.storage.session, local=chrome.storage.local;
 const jobKey=id=>"showbell-job-"+id;
 const alarmKey=id=>"showbell-wake-"+id;
@@ -16,15 +17,42 @@ function enqueue(fn){
   serial=result.catch(()=>{});
   return result;
 }
+// Spoken alerts reach someone away from the screen. Only armed bookings use them.
+// Browsers ship no "English (Bangladesh)" voice. A Bangla voice reading English gives that accent;
+// otherwise use the nearest South Asian voice, then the default.
+const accents=[/^bn-BD/i,/^bn/i,/^en-IN/i,/^hi-IN/i];
+async function accent(){
+  const voices=await chrome.tts.getVoices().catch(()=>[]);
+  for(const lang of accents){
+    const fit=voices.filter(v=>lang.test(v.lang||"")&&v.voiceName);
+    const v=fit.find(v=>/natural/i.test(v.voiceName))||fit[0];
+    if(v)return v;
+  }
+  return null;
+}
+async function speak(text){
+  const v=await accent();
+  try{chrome.tts.speak(text,{rate:.9,volume:1,...(v&&{voiceName:v.voiceName,lang:v.lang})},()=>void chrome.runtime.lastError)}catch{}
+  return v?.voiceName||"Default voice";
+}
+const spoken={payment:"ShowBell. Payment is ready on Star Cineplex. Please review and pay.",
+  attention:"ShowBell. Your turn. Please finish the Star Cineplex security check.",
+  review:"ShowBell. Please check the Star Cineplex tab."};
 async function progress(job,state,text,notify=false){
   const msg={type:"progress",state,text,tab:job.tab,token:job.token};
   await chrome.tabs.sendMessage(job.source,msg).catch(()=>{});
   if(notify)await chrome.notifications.create(job.token,{
-    type:"basic",iconUrl:"icon-192.png",title:state==="payment"?"ShowBell · Payment ready":"ShowBell · Check Cineplex",
+    type:"basic",iconUrl:"icon-192.png",
+    title:state==="payment"?"ShowBell · Payment ready":state==="attention"?"ShowBell · Your turn":"ShowBell · Check Cineplex",
     message:text,priority:2,requireInteraction:true
   }).catch(()=>{});
+  if(notify&&job.plan.armed)speak(spoken[state]||spoken.review);
 }
 async function finish(job,state,text){
+  if(job.plan.armed){
+    const a=await armed();
+    if(a?.state==="booking")await saveArm({...a,state:"done",ended:text});
+  }
   await chrome.alarms.clear(alarmKey(job.tab));
   await session.remove(jobKey(job.tab));
   await session.set({[job.token]:{tab:job.tab,source:job.source}});
@@ -39,6 +67,11 @@ async function focus(id){
   await chrome.windows.update(tab.windowId,{focused:true});
 }
 chrome.notifications.onClicked.addListener(async token=>{
+  if(token==="showbell-armed"){
+    const a=await armed();
+    if(a?.tab)await focus(a.tab).catch(()=>{});
+    return chrome.notifications.clear(token);
+  }
   const target=(await session.get(token))[token];
   if(target)await focus(target.tab).catch(()=>{});
   await chrome.notifications.clear(token);
@@ -54,7 +87,7 @@ function validPlan(p){
     Array.isArray(p.backups)&&p.backups.length<=3&&p.backups.every(g=>validGroup(g)&&g.length===p.seats.length&&
       g.every((s,i)=>s.category===p.seats[i].category&&s.price===p.seats[i].price));
 }
-async function open(plan,source){
+async function open(plan,source,armedBooking=false){
   if(!validPlan(plan))return {ok:false};
   const other=(await jobs()).find(j=>j.plan.path===plan.path);
   const expired=Object.entries(await local.get(null)).filter(([k,t])=>k.startsWith("submitted-")&&t<=Date.now());
@@ -66,7 +99,7 @@ async function open(plan,source){
   }
   const tab=await chrome.tabs.create({url:"about:blank"});
   const job={source,tab:tab.id,token:"showbell-"+crypto.randomUUID(),state:"opening",retries:0,
-    plan:{...plan,expires:Date.now()+600000}};
+    plan:{...plan,expires:Date.now()+600000,armed:armedBooking}};
   await put(job);
   await chrome.alarms.create(alarmKey(job.tab),{when:job.plan.expires});
   await chrome.tabs.update(job.tab,{url:link(job)});
@@ -109,10 +142,95 @@ async function wake(id){
   await chrome.tabs.update(id,{url:"about:blank"});
   await chrome.tabs.update(id,{url:link(job)});
 }
+
+// Armed auto-booking: the person approves limits once. When a matching show opens,
+// open it in ShowBell, which picks seats within those limits and hands one plan back.
+const armKey="showbell-armed", armAlarm="showbell-armed-check";
+const armLife=21*86400000, triggerWindow=15*60000;
+const armed=async()=>(await local.get(armKey))[armKey];
+const saveArm=a=>local.set({[armKey]:a});
+function armStatus(a){
+  if(!a)return null;
+  const {film,title,count,maxPrice,branches,days,state,armedAt,expires,lastCheck=0,lastError="",ended="",show=null}=a;
+  return {film,title,count,maxPrice,branches:branches.length,days,state,armedAt,expires,lastCheck,lastError,ended,show};
+}
+async function arm(input){
+  if(!ShowBellArmed.valid(input))return {ok:false};
+  const {film,movieId,title,count,maxPrice,branches,venues,days,period,zone}=input;
+  const a={film,movieId,title,count,maxPrice,branches,venues,days,period,zone,state:"armed",armedAt:Date.now(),expires:Date.now()+armLife};
+  await saveArm(a);
+  // 30 seconds is Chrome's shortest repeating alarm. One request per check, for one film.
+  await chrome.alarms.create(armAlarm,{periodInMinutes:.5});
+  enqueue(checkArmed);
+  return {ok:true,status:armStatus(a)};
+}
+async function disarm(){
+  await local.remove(armKey);
+  await chrome.alarms.clear(armAlarm);
+  return {ok:true,status:null};
+}
+async function endArm(a,ended){
+  await saveArm({...a,state:"ended",ended});
+  await chrome.alarms.clear(armAlarm);
+}
+async function checkArmed(){
+  const a=await armed();
+  if(a?.state==="triggered"&&Date.now()-a.triggeredAt>=triggerWindow)return endArm(a,"Tickets opened. The auto-booking window ended.");
+  if(a?.state!=="armed")return chrome.alarms.clear(armAlarm);
+  if(Date.now()>=a.expires)return endArm(a,"Auto-booking ended after three weeks. Arm it again if you still need it.");
+  if((a.pauseUntil||0)>Date.now())return;
+  a.lastCheck=Date.now();
+  let shows;
+  try{
+    const r=await fetch(api+"/inventory/api/shows?movieId="+a.movieId,{cache:"no-store",credentials:"omit",
+      redirect:"error",signal:AbortSignal.timeout(10000)});
+    if(r.status===429||r.status===403){
+      const wait=Math.max(120,Number(r.headers.get("retry-after"))||0);
+      return saveArm({...a,pauseUntil:Date.now()+wait*1000,lastError:"Cineplex asked to slow down. Checking again in "+Math.ceil(wait/60)+" min."});
+    }
+    if(!r.ok||!r.headers.get("content-type")?.includes("json"))throw Error();
+    shows=await r.json();
+  }catch{
+    return saveArm({...a,lastError:"Cineplex did not respond. Trying again."});
+  }
+  const [show]=ShowBellArmed.matches(shows,a);
+  if(!show)return saveArm({...a,lastError:"",pauseUntil:0});
+  const url=desk+"/?now=1&film="+encodeURIComponent(a.film)+"&count="+a.count+"&branches="+a.branches.join(",")+"&seat="+show.id;
+  const tab=await chrome.tabs.create({url,active:true});
+  // Saved before this task ends, so the new tab's first message already sees it.
+  await saveArm({...a,state:"triggered",triggeredAt:Date.now(),tab:tab.id,lastError:"",
+    show:{id:show.id,path:"/shows/"+show.id+"/seats",date:show.date,time:show.time.slice(0,5)}});
+  await chrome.alarms.clear(armAlarm);
+  await chrome.windows.update(tab.windowId,{focused:true,drawAttention:true}).catch(()=>{});
+  await chrome.notifications.create("showbell-armed",{type:"basic",iconUrl:"icon-192.png",title:"ShowBell · Tickets are open",
+    message:a.title+": picking "+a.count+(a.count===1?" seat":" seats")+" within BDT "+a.maxPrice+" each. Stay close to finish the security check and pay.",
+    priority:2,requireInteraction:true}).catch(()=>{});
+  speak("ShowBell. Tickets are open for "+a.title+". Selecting your seats now. Please come to your computer.");
+}
+// Only the tab that ShowBell opened for the release, within its window, can hand back one plan.
+async function autobook(plan,source){
+  const a=await armed();
+  if(a?.state!=="triggered"||a.tab!==source||Date.now()-a.triggeredAt>=triggerWindow||!validPlan(plan)||
+     plan.path!==a.show.path||plan.seats.length!==a.count||
+     ![plan.seats,...plan.backups].every(g=>g.every(s=>s.price<=a.maxPrice)))return {ok:false};
+  await saveArm({...a,state:"booking"});
+  const result=await open(plan,source,true);
+  if(!result.ok)await saveArm({...a,state:"ended",ended:result.blocked?"A checkout for this show is already active.":"Checkout could not start. Review the show yourself."});
+  return result;
+}
+async function restoreArm(){
+  if((await armed())?.state==="armed")await chrome.alarms.create(armAlarm,{periodInMinutes:.5});
+}
+chrome.runtime.onStartup.addListener(()=>enqueue(restoreArm));
+chrome.runtime.onInstalled.addListener(()=>enqueue(restoreArm));
+
 chrome.alarms.onAlarm.addListener(a=>{
+  if(a.name===armAlarm)enqueue(checkArmed);
   if(a.name.startsWith("showbell-wake-"))enqueue(()=>wake(Number(a.name.slice("showbell-wake-".length))));
 });
 chrome.tabs.onRemoved.addListener(id=>enqueue(async()=>{
+  const a=await armed();
+  if(a?.state==="triggered"&&a.tab===id)await endArm(a,"You closed the auto-booking tab.");
   const job=await get(id);
   if(job)await halt(job,"Cineplex tab closed. Automatic checks stopped.");
   const records=await session.get(null);
@@ -138,6 +256,16 @@ chrome.webRequest.onHeadersReceived.addListener(e=>{
 async function handle(msg,sender){
   const id=sender.tab.id,url=new URL(sender.url);
   if(url.origin===desk){
+    if(msg.type==="arm")return arm(msg.arm);
+    if(msg.type==="disarm")return disarm();
+    if(msg.type==="armStatus")return {status:armStatus(await armed())};
+    if(msg.type==="voice")return {voice:await speak("ShowBell. Tickets are open. Please come to your computer and finish the booking.")};
+    if(msg.type==="autobook"){
+      const a=await armed();
+      return a?.state==="triggered"&&a.tab===id&&Date.now()-a.triggeredAt<triggerWindow?
+        {showId:a.show.id,count:a.count,maxPrice:a.maxPrice,title:a.title}:null;
+    }
+    if(msg.type==="open"&&msg.autobook)return autobook(msg.plan,id);
     if(msg.type==="open")return open(msg.plan,id);
     const job=await get(msg.tab);
     const target=job||(await session.get(msg.token))[msg.token];
@@ -166,6 +294,14 @@ async function handle(msg,sender){
   }
   if(job.document!==sender.documentId||msg.token!==job.token)return;
   if(msg.type==="stop")return halt(job,msg.reason);
+  if(msg.type==="attention"&&job.plan.armed&&job.state==="active"){
+    if(!job.attention){
+      job.attention=true;
+      await put(job);
+      await progress(job,"attention","Finish the Cineplex security check. ShowBell continues after it clears.",true);
+    }
+    return true;
+  }
   if(msg.type==="rejected"&&job.state==="sent"){
     // Only an explicit terminal rejection that says no hold was created unlocks a retry.
     await local.remove(lockKey(job.plan.path));

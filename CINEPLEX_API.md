@@ -70,4 +70,6 @@ ShowBell counts a seat as free only when its status is `Available`, it is not lo
 
 Holding seats and checking out need your own signed-in Cineplex session and Cineplex's security check. A server that did this for you would need your account and would have to get past that check, so ShowBell does not. On desktop, the extension instead clicks in your own signed-in tab after you confirm the exact seats and price. It stops at the payment page.
 
+When auto-booking is armed, the extension itself calls `/inventory/api/shows?movieId=` for that one film every 30 seconds, from the person's browser. On a 429 or 403 it waits at least two minutes, or longer if `Retry-After` says so. It stops after it books once.
+
 Star Cineplex's `robots.txt` asks crawlers to skip `/api/`, `/shows/` and `/checkout` on its website. ShowBell does not crawl pages. It reads the public API that pages call, about once a minute per film. Keep any of your own scripts at least that slow.

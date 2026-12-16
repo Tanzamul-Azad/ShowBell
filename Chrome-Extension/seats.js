@@ -142,11 +142,13 @@
       if(blocked!==waiting){
         waiting=blocked;
         show(blocked?"Finish Cineplex verification if prompted. Waiting before Continue.":"Checking the selected seats and total.",true);
+        // An armed booking may run while the person is away. Call them for the check.
+        if(blocked&&plan.armed)send("attention").catch(()=>{});
       }
       if(blocked||!checkoutButton()){readySince=0;return false}
       if(!readySince)readySince=Date.now();
       return Date.now()-readySince>=800;
-    },"Cineplex is not ready. Review the booking summary.",40000);
+    },"Cineplex is not ready. Review the booking summary.",plan.armed?300000:40000);
     verify();
     check(same(selected(),chosen),"Seat selection changed.");
     const next=checkoutButton();

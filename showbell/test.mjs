@@ -439,6 +439,34 @@ test("Apps Script mails feedback to its own account and acknowledges it",()=>{
   assert.deepEqual(posted[1].feedbackAcks,[note.id]);
 });
 
+import {createRequire} from "node:module";
+test("armed auto-booking matches only bookable shows within the approved limits",()=>{
+  const armed=createRequire(import.meta.url)("../Chrome-Extension/armed.js");
+  const movieId="dded1001-0000-0000-0000-000000000009",now=Date.parse("2026-12-16T12:00:00+06:00");
+  const a={film:"sample",movieId,title:"Sample",count:2,maxPrice:500,branches:[1],venues:[venueIds[1]],days:[],period:"any",zone:"middle-center"};
+  assert.ok(armed.valid(a));
+  for(const bad of [{count:11},{maxPrice:20},{maxPrice:500.5},{venues:[]},{days:[7]},{period:"night"},{movieId:"x"},{branches:[1,1],venues:[venueIds[1],venueIds[1]]}])
+    assert.ok(!armed.valid({...a,...bad}),JSON.stringify(bad));
+  const show=(id,date,time,extra={})=>({...sample,id:"33333333-1234-1234-4444-00000000000"+id,movieId,date,time,venueId:venueIds[1],
+    availableSeats:50,onlineSeats:50,pricing:[{category:"premium",price:45000}],...extra});
+  const shows=[
+    show(1,"2026-12-18","19:00"),
+    show(2,"2026-12-18","10:30"),
+    show(3,"2026-12-17","10:00",{pricing:[{category:"premium",price:120000}]}),
+    show(4,"2026-12-17","11:00",{venueId:venueIds[2]}),
+    show(5,"2026-12-17","12:00",{status:"Draft"}),
+    show(6,"2026-12-17","13:00",{availableSeats:1}),
+    show(7,"2026-12-16","12:10"),
+    show(8,"2026-12-17","14:00",{onlineSeats:0})
+  ];
+  assert.deepEqual(armed.matches(shows,a,now).map(s=>s.id.slice(-1)),["2","1"],"earliest affordable show at an approved branch");
+  assert.deepEqual(armed.matches(shows,{...a,period:"evening"},now).map(s=>s.id.slice(-1)),["1","2"],"preferred time first");
+  assert.deepEqual(armed.matches(shows,{...a,days:[5]},now).map(s=>s.id.slice(-1)),["2","1"],"18 Dec 2026 is a Friday");
+  assert.deepEqual(armed.matches(shows,{...a,days:[0]},now),[],"no Sunday shows");
+  assert.deepEqual(armed.matches(shows,{...a,days:[4],maxPrice:2000},now).map(s=>s.id.slice(-1)),["3"],"17 Dec is a Thursday");
+  assert.deepEqual(armed.matches("busy",a,now),[]);
+});
+
 import {schedule} from "./recovery.mjs";
 test("one early retry after a brief 503, no polling burst on persistent failures",async t=>{
   const {D1,db}=database(t);

@@ -84,7 +84,7 @@ In this example, choosing Regular saves ৳100 for two tickets, but the suggeste
 
 ### What happens after confirmation?
 
-With extension **v1.2.0** on the hosted app, uncheck **Allow same-price backups** if you only want your first choice. Otherwise the confirmation lists up to three nearby groups. Each keeps your party together at the approved price and in the same class. ShowBell can use a listed backup if a selected seat becomes unavailable.
+With extension **v1.2.0 or later** on the hosted app, uncheck **Allow same-price backups** if you only want your first choice. Otherwise the confirmation lists up to three nearby groups. Each keeps your party together at the approved price and in the same class. ShowBell can use a listed backup if a selected seat becomes unavailable.
 
 | Message | What to do |
 | --- | --- |
@@ -94,9 +94,31 @@ With extension **v1.2.0** on the hosted app, uncheck **Allow same-price backups*
 
 After **Continue**, automatic resubmission requires an explicit, recognized Cineplex message that no hold was created and retrying is allowed. A local lock blocks another automated submission for that show for 30 minutes after an unconfirmed or successful attempt. It cannot prevent manual bookings or submissions from other profiles or devices.
 
+### Auto-book when tickets open
+
+On desktop Chrome or Edge with extension **v1.3.0**, ShowBell can take a watched film all the way to the Cineplex payment page by itself. You set it up once.
+
+1. Set up an alert for the film with your branches, ticket count and days.
+2. Sign in to [Star Cineplex](https://starcineplex.com/) in the same browser profile.
+3. On the watch page, under **Auto-book on this computer**, enter the most you will pay per ticket and click **Arm auto-booking**. Check the limits and confirm. Click **Test voice** to hear the spoken alert.
+
+While armed, the extension checks the film's schedule every 30 seconds. When a show at your branches and days opens with enough seats within your price, it opens that show in ShowBell and picks the best seats within your price. Suggested groups come first, then any group in a class you can afford. It then continues to Cineplex checkout once, without asking again. It notifies you and speaks when tickets open, when the Cineplex security check appears, and when payment is ready.
+
+You finish the security check and pay on Star Cineplex. ShowBell never clicks **Pay** and never sees passwords, OTPs or PINs.
+
+| Limit | Why |
+| --- | --- |
+| The computer must stay awake with the browser open | The booking runs in your own signed-in browser. A server cannot hold seats with your account or pass the security check for you. Telegram and email alerts still work while the PC is off. |
+| One film at a time | Arming another film replaces it. |
+| It books once, then stops | Arming also ends after three weeks, 15 minutes after tickets open, or when you close the tab it opened. |
+| Shows starting in the next 20 minutes are skipped | There would be no time to pay. Cineplex's own online cutoff is added on top. |
+| Cineplex holds seats only briefly | If nobody pays in time, Cineplex releases them. |
+
+The voice uses a Bangla (Bangladesh) voice to read the English alerts when your browser has one, which gives a Bangladeshi accent. Otherwise it uses a Bengali, Indian English or Hindi voice, then the browser's default.
+
 ### Install auto-select on desktop
 
-**Upgrading from 1.1.1?** Extract the new ZIP over the existing extension folder, click the reload arrow on its Extensions card, approve the updated permissions and refresh ShowBell. Keep just one copy enabled. The extension uses notifications for checkout updates and watches for failed seat-page loads on Star Cineplex.
+**Upgrading?** Extract the new ZIP over the existing extension folder, click the reload arrow on its Extensions card, approve the updated permissions and refresh ShowBell. Keep just one copy enabled. The extension uses notifications for checkout updates, watches for failed seat-page loads on Star Cineplex, and in v1.3.0 reads the Cineplex schedule and speaks alerts while auto-booking is armed.
 
 1. [Download ShowBell-Chrome.zip](https://github.com/Tanzamul-Azad/ShowBell/releases/latest/download/ShowBell-Chrome.zip) and extract it into a folder you will keep. On Windows, right-click the ZIP and choose **Extract All**.
 2. Enter `chrome://extensions` in Chrome or `edge://extensions` in Edge. Turn on **Developer mode**.

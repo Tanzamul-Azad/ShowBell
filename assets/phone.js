@@ -22,6 +22,7 @@ function fareLines(parent,fares,count){
 }
 let hosted=false;
 let cloud=false;
+let venues=[];
 let pushMessage="",pushBusy=false;
 const receipts=new Map();
 let testReceipt=null;
@@ -523,6 +524,71 @@ async function refresh(){
 function timeString(timestamp){
   return new Date(timestamp*1000).toLocaleTimeString("en-GB",{timeZone:"Asia/Dhaka",hour:"2-digit",minute:"2-digit",second:"2-digit"});
 }
+// Armed auto-booking runs in the desktop extension. ShowBell only shows its status and limits.
+const newer=(version,min)=>{
+  const a=String(version||"0").split(".").map(Number),b=min.split(".").map(Number);
+  for(let i=0;i<3;i++)if((a[i]||0)!==b[i])return (a[i]||0)>b[i];
+  return true;
+};
+function armedStatus(){
+  try{return JSON.parse(document.documentElement.dataset.showbellArmed||"null")}catch{return null}
+}
+// The extension speaks when tickets open and when the security check needs the person.
+function voiceTest(box){
+  const b=button(box,"Test voice",()=>{},"quiet");
+  b.dataset.showbellVoice="1";
+}
+function autoBook(box,state,movie){
+  box.replaceChildren();
+  node(box,"strong","Auto-book on this computer");
+  const root=document.documentElement.dataset;
+  if(root.showbellExtension!=="1"||!newer(root.showbellVersion,"1.3.0")){
+    node(box,"p",(root.showbellExtension==="1"?"Update the ShowBell extension to 1.3.0":"Install the ShowBell extension")+
+      " to select seats and go to checkout the moment tickets open.");
+    const guide=node(box,"a","Extension setup","quiet");guide.href="/?setup=1";
+    return;
+  }
+  const armed=armedStatus();
+  const keep="Keep this computer awake with this browser open and signed in to Star Cineplex. You finish any security check and pay yourself.";
+  if(armed?.film===state.film&&["armed","triggered","booking"].includes(armed.state)){
+    const limits=armed.count+(armed.count===1?" ticket":" tickets")+" · up to ৳"+armed.maxPrice.toLocaleString("en-US")+" each";
+    node(box,"p",{armed:"Armed · "+limits+".",triggered:"Tickets opened. Picking seats in the new tab.",booking:"Checkout started. Check the Cineplex tab."}[armed.state]).setAttribute("role","status");
+    if(armed.state==="armed")node(box,"small",armed.lastCheck?"Checked "+timeString(armed.lastCheck/1000)+(armed.lastError?" · "+armed.lastError:" · every 30 seconds"):"Checking…");
+    const row=node(box,"div","","arm-actions");
+    const off=button(row,"Disarm",()=>{},"outline");off.dataset.showbellDisarm="1";
+    voiceTest(row);
+    node(box,"small",keep);
+    return;
+  }
+  if(armed?.film===state.film&&armed.ended)node(box,"small",armed.ended);
+  if(armed?.state==="armed")node(box,"small","Armed for "+armed.title+". Arming this film replaces it.");
+  node(box,"p","When a matching show opens, the extension opens it, picks the best "+state.count+(state.count===1?" seat":" seats")+
+    " within your price and goes to checkout once.");
+  const row=node(box,"label","","max-price");
+  node(row,"span","Max price per ticket (৳)");
+  const input=node(row,"input");
+  input.type="number";input.min="50";input.max="10000";input.step="50";input.inputMode="numeric";input.placeholder="1000";
+  input.dataset.key="auto-max";input.value=saved("auto-max."+state.film)||"";
+  const actions=node(box,"div","","arm-actions");
+  const go=button(actions,"Arm auto-booking",()=>{},"primary","bell");
+  voiceTest(actions);
+  const ids=state.branches.map(i=>venues[i]);
+  function update(){
+    const max=Number(input.value);
+    const ok=Number.isInteger(max)&&max>=50&&max<=10000&&!!movie?.id&&ids.every(Boolean);
+    go.disabled=!ok;
+    if(!ok)return void delete go.dataset.showbellArm;
+    remember("auto-max."+state.film,max);
+    go.dataset.showbellArm=JSON.stringify({film:state.film,movieId:movie.id,title:movie.title,count:state.count,maxPrice:max,
+      branches:state.branches,venues:ids,days:state.days||[],period:state.period||"any",zone:state.zone||"middle-center"});
+  }
+  input.oninput=update;update();
+  node(box,"small",keep);
+}
+document.addEventListener("showbell-armed",()=>{
+  const box=main.querySelector(".auto-book");
+  if(box&&latest?.active)autoBook(box,latest,films.find(f=>f.slug===latest.film));
+});
 function paintWatch(state){
   const movie=films.find(f=>f.slug===state.film);
   const change=JSON.stringify(state);
@@ -577,6 +643,7 @@ function paintWatch(state){
         "&count="+state.count+"&branches="+state.branches.join(",")),"primary","chair");
     }
     if(state.updated)node(section,"small","Last check at "+timeString(state.updated)+" in Dhaka. "+(cloud&&Date.now()/1000-state.updated>180?"Checks are delayed. Check Star Cineplex directly.":"Checking again automatically."));
+    if(cloud&&desktopBrowser)autoBook(node(section,"section","","auto-book"),state,movie);
     node(section,"p",state.subscribed||state.phone?deliveryHint():cloud?"Browser alerts are optional. Email and Telegram work even with this tab closed.":"Connect your phone for background alerts, or keep this tab open for sound.","phone-tip");
     button(section,"Test alert sound",()=>{unlock();chime()},"quiet","bell");
     button(section,"Open film on Star Cineplex",()=>openOfficial(movie.url),"quiet","external");
@@ -699,6 +766,7 @@ async function showCatalogue(){
     if(cloud)pairingRequested=false;
     films=data.films;
     setLocations(data.locations);
+    venues=Array.isArray(data.venues)?data.venues:[];
     if(cloud&&!saved("settings")&&index<0){
       count=1;
       branches=cinemas.map(()=>true);
@@ -897,7 +965,31 @@ function seatPlanner(show,state){
   let choice=state.sample?[]:plan?.choice||saved(localKey)||[];
   if(choice.length>state.count)choice=[];
   let map,live=false,attempt=0,timer,busy=false,zoom=window.matchMedia("(max-width: 600px)").matches,submitting=false;
-  let handoff=false,notice="",nextRefresh=0,allowBackups=true;
+  let handoff=false,notice="",nextRefresh=0,allowBackups=true,autoTried=false;
+  // The extension marks the tab it opened for an armed release. Pick seats within the approved price once.
+  const autobook=()=>{
+    try{const a=JSON.parse(document.documentElement.dataset.showbellAutobook||"null");return a?.showId===show.id&&a.count===state.count?a:null}
+    catch{return null}
+  };
+  function autoPick(){
+    const a=autobook();
+    if(!a||autoTried||!box.open||!live||!map?.open||pending()||handoff||state.sample)return;
+    autoTried=true;
+    const max=a.maxPrice*100;
+    const within=list=>list.length===state.count&&list.every(s=>s?.available&&s.price<=max);
+    const current=choice.map(c=>map.seats.find(s=>same(s,c)));
+    const groups=[...map.suggestions,...(map.fares||[]).filter(f=>f.codes.length)];
+    const pick=within(current)?current:[...groups.filter(g=>!g.split),...groups.filter(g=>g.split)]
+      .map(g=>g.codes.map(id=>map.seats.find(s=>s.seatId===id))).find(within);
+    if(!pick){
+      notice="Auto-booking found no "+state.count+(state.count===1?" seat":" seats")+" within ৳"+a.maxPrice+" each. Pick seats yourself.";
+      return draw();
+    }
+    if(pick!==current)select(pick);
+    notice="Auto-booking picked "+pick.map(s=>s.seatId).join(", ")+" within ৳"+a.maxPrice+" each. Opening Cineplex…";
+    draw();
+  }
+  document.addEventListener("showbell-autobook",autoPick);
   const pending=()=>plan&&["checking","retry"].includes(plan.state);
   const same=(s,c)=>s.seatId===c.seatId&&s.price===c.price&&s.category===c.category;
   const picked=s=>choice.some(c=>same(s,c));
@@ -1064,7 +1156,10 @@ function seatPlanner(show,state){
           return;
         }
         // The extension disables the button only after the user confirms.
-        // Keep the handoff locked across map refreshes.
+        handOff();
+      },"primary");
+      // Keep the handoff locked across map refreshes.
+      function handOff(){
         handoff=true;clearTimeout(timer);
         const observer=new MutationObserver(()=>{
           if(!auto.disabled||/Check seats again/i.test(auto.textContent)){
@@ -1074,7 +1169,11 @@ function seatPlanner(show,state){
           }
         });
         observer.observe(auto,{childList:true,attributes:true,attributeFilter:["disabled"]});
-      },"primary");
+      }
+      // An armed booking is handed over by the extension without a click.
+      if(autobook())new MutationObserver((_,watch)=>{
+        if(auto.disabled&&!handoff){watch.disconnect();handOff()}
+      }).observe(auto,{attributes:true,attributeFilter:["disabled"]});
       auto.dataset.showbellPlan=JSON.stringify({title:movie.title,path:new URL(show.link).pathname,
         branch:show.branch,day:show.day,time:show.label.match(/^\d+:\d+ [AP]M/)?.[0],expires:map.checkedAt+60000,
         seats:choice.map(pack),backups});
@@ -1119,6 +1218,7 @@ function seatPlanner(show,state){
       }
       text.textContent=map.open?"Checked "+timeString(map.checkedAt/1000)+" · "+map.seats.filter(s=>s.available).length+" available":"Online sales closed for this show.";
       draw();
+      autoPick();
       if(removed.length){
         notice=removed.map(s=>s.seatId).join(", ")+" unavailable or repriced. Choose again.";
         if(!pending())plan=null;

@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import os
+import re
 from urllib.parse import urlsplit
 from threading import Thread
 import time
@@ -527,6 +528,111 @@ class CheckoutTests(unittest.TestCase):
         page.get_by_text("price or category changed",exact=False).wait_for()
         self.assertEqual(target.evaluate("calls"),{"checkout":0,"pay":0})
         self.assertEqual(loads,[200])
+
+    def extension_worker(self):
+        for worker in self.context.service_workers:
+            if worker.url.startswith("chrome-extension://"):
+                return worker
+        return self.context.wait_for_event("serviceworker")
+
+    def test_armed_autobook_books_matching_show_once(self):
+        # Arm from the real ShowBell page. The release, ShowBell and Cineplex are all intercepted.
+        root = EXT.parent
+        movie = "dded1001-0000-0000-0000-00000000000a"
+        venue = "8be12859-1385-45b6-89da-46ab8154ea3d"
+        show_id = "00000000-0000-0000-0000-000000000003"
+        link = "https://starcineplex.com/shows/" + show_id + "/seats"
+        branch = "Bashundhara City Shopping Mall"
+        selling = {"on": False}
+        api_calls = []
+        release = dict(id=show_id, movieId=movie, ownerOrgId="0ab00001-0000-0000-0000-000000000001",
+                       venueId=venue, date=time.strftime("%Y-%m-%d", time.gmtime(time.time() + 3 * 86400)),
+                       time="13:15", status="Selling", availableSeats=4, onlineSeats=4, format="2D",
+                       pricing=[dict(category="premium", price=40000)])
+        show = dict(id=show_id, branch=branch, day="17 Dec", label="1:15 PM 2D", link=link, available=4,
+                    compared=True, prices={"premium": 40000}, groups=[])
+        watch = dict(film="sample", active=True, started=78, count=2, branches=[0], days=[], period="any",
+                     zone="middle-center", again=True, shows=[], status="Watching for matching shows.")
+        seats = [dict(row="D", column=n, category="premium", price=40000, seatId=f"D0{n}", available=True)
+                 for n in range(1, 5)]
+        def route(r):
+            url = urlsplit(r.request.url)
+            if url.hostname == "api.kichole.com":
+                api_calls.append(url.path + "?" + url.query)
+                return r.fulfill(json=[release] if selling["on"] else [])
+            if r.request.url.split("#")[0] == link:
+                return r.fulfill(content_type="text/html; charset=utf-8", body=FIXTURE)
+            if url.hostname != "showbell.pages.dev":
+                return r.abort()
+            if url.path == "/":
+                html = (root / "dashboard.html").read_text(encoding="utf-8")
+                return r.fulfill(content_type="text/html; charset=utf-8", body=html.replace(
+                    "<head>", '<head><meta name="showbell-cloud" content="1">'))
+            if url.path in ["/assets/desk.js", "/assets/phone.js", "/assets/desk.css", "/assets/Outfit.ttf"]:
+                return r.fulfill(path=root / url.path.lstrip("/"))
+            if url.path == "/api/films":
+                return r.fulfill(json=dict(cloud=True, hosted=True, locations=[branch], venues=[venue],
+                    films=[dict(slug="sample", id=movie, title="Sample", status="coming-soon")]))
+            if url.path == "/api/status":
+                return r.fulfill(json=dict(watch, updated=int(time.time())))
+            if url.path == "/api/showtimes" and "id=" not in url.query:
+                return r.fulfill(json=dict(shows=[show] if selling["on"] else []))
+            if url.path == "/api/showtimes":
+                return r.fulfill(json=dict(open=True, checkedAt=int(time.time() * 1000), rows=["D"],
+                    fares=[dict(category="premium", price=40000, available=4, codes=["D01", "D02"])],
+                    seats=seats, groups=[], suggestions=[dict(codes=["D01", "D02"], label="D01 D02 | Premium | BDT 800")]))
+            return r.fulfill(json={})
+        self.context.route("**/*", route)
+        self.addCleanup(self.context.unroute, "**/*", route)
+        worker = self.extension_worker()
+        self.addCleanup(worker.evaluate, "chrome.storage.local.remove('showbell-armed').then(()=>chrome.alarms.clear('showbell-armed-check'))")
+        page = self.context.new_page()
+        self.addCleanup(page.close)
+        page.set_default_timeout(6000)
+        page.goto("https://showbell.pages.dev/")
+        page.get_by_role("button", name="Test voice").click()
+        page.get_by_role("button", name=re.compile("^Test voice · ")).wait_for()
+        price = page.get_by_label("Max price per ticket (৳)")
+        price.fill("500")
+        arm = page.get_by_role("button", name="Arm auto-booking")
+        prompts = []
+        def accept(dialog):
+            prompts.append(dialog.message)
+            dialog.accept()
+        page.on("dialog", accept)
+        arm.click()
+        page.get_by_text("Armed · 2 tickets · up to ৳500 each.", exact=True).wait_for()
+        self.assertIn("up to BDT 500 each · 1 branch · any day", prompts[0])
+        self.assertIn("You finish any security check and pay", prompts[0])
+        page.get_by_text("every 30 seconds", exact=False).wait_for()
+        self.assertTrue(api_calls and api_calls[0] == "/inventory/api/shows?movieId=" + movie)
+        self.assertFalse([p for p in self.context.pages if "seat=" in p.url or p.url.startswith(link)],
+                         "nothing opens before tickets are on sale")
+        # Tickets open. Re-arming checks at once instead of waiting for the 30-second alarm.
+        page.get_by_role("button", name="Disarm").click()
+        selling["on"] = True
+        page.get_by_role("button", name="Arm auto-booking").click()
+        end = time.monotonic() + 20
+        target = None
+        while time.monotonic() < end and not target:
+            target = next((p for p in self.context.pages if p.url.startswith(link)), None)
+            page.wait_for_timeout(200)
+        self.assertIsNotNone(target, "Cineplex seat page did not open")
+        target.wait_for_function("window.calls?.checkout===1", timeout=8000)
+        self.assertEqual(target.evaluate("calls"), {"checkout": 1, "pay": 0})
+        trigger = next(p for p in self.context.pages if "seat=" + show_id in p.url)
+        self.assertIn("&count=2&branches=0&seat=" + show_id, trigger.url)
+        self.assertEqual(trigger.locator(".chair.picked").all_inner_texts(), ["D01", "D02"])
+        self.assertEqual(len(prompts), 2, "the booking itself asks nothing more")
+        page.reload()
+        page.get_by_text("Checkout started. Check the Cineplex tab.", exact=True).wait_for()
+        calls = len(api_calls)
+        worker.evaluate("checkArmed()")
+        page.wait_for_timeout(500)
+        self.assertEqual(len(api_calls), calls, "one booking only, no further checks")
+        for p in self.context.pages:
+            if p not in (page,) and not p.url.startswith("chrome-extension"):
+                p.close()
 
     def test_web_plan_exact_group_once_offline(self):
         page = self.context.new_page()

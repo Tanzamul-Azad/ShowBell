@@ -1,7 +1,7 @@
 import {websiteNotices} from "./notices.mjs";
 import {channels,service,flushTelegram,cleanupChannels,limit} from "./channels.mjs";
 import {submitFeedback} from "./feedback.mjs";
-import {site,locations,movies,hallLabels,seatsFor,recommend,matches,validDays} from "./cinema.mjs";
+import {site,locations,venueIds,movies,hallLabels,seatsFor,recommend,matches,validDays} from "./cinema.mjs";
 import {schedule} from "./recovery.mjs";
 import {pushInfo,validSub,sendPush} from "./push.mjs";
 import {planFor,choiceValid,startPlan,retryPlans} from "./plans.mjs";
@@ -210,7 +210,7 @@ async function handle(req,env,ctx){
   if(path==="/api/films"&&!post){
     const [films,p]=await Promise.all([movies(),pushInfo(db)]);
     const token=cookie||hex(crypto.getRandomValues(new Uint8Array(32)));
-    return json({films,locations,hosted:true,cloud:true,pushKey:p.publicKey},200,
+    return json({films,locations,venues:venueIds,hosted:true,cloud:true,pushKey:p.publicKey},200,
       {"Set-Cookie":"__Host-sbdevice="+token+"; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age="+lifetime});
   }
   if(path==="/api/unlock")return fail("Reload ShowBell to open the app.",410);
