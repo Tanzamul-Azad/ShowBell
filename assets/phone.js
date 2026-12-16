@@ -201,45 +201,62 @@ let savePrefs=Promise.resolve();
 function persistPrefs(info){
   if(!latest)return;
   const values={zone:seatZone(),period:showPeriod(),days:showDays(),again:showAgain(),classes:seatClasses()};
-  info.textContent="Saving…";
+  const say=text=>{if(info)info.textContent=text};
+  say("Saving…");
   savePrefs=savePrefs.then(()=>api("preferences",values)).then(()=>{
-    info.textContent="Saved for this watch.";
-  }).catch(()=>{info.textContent="Could not save. Check your connection and select again."});
+    say("Saved for this watch.");
+  }).catch(()=>{say("Could not save. Check your connection and select again.")});
+}
+// One class choice drives the alert, its suggested seats and auto-booking, wherever it is made.
+function setClasses(list){
+  remember("seat-classes",list);
+  checkedSeats.clear();
+  persistPrefs(document.querySelector(".prefs-status"));
+  document.dispatchEvent(new Event("showbell-classes"));
+  refreshAutoBook();
+}
+// Class chips with today's price range at the watched branches.
+function classChips(parent,withNote){
+  const box=node(parent,"div","","day-picker class-picker");
+  box.setAttribute("role","group");box.setAttribute("aria-label","Seat class");
+  const note=withNote?node(parent,"small","Loading today’s prices…"):null;
+  box.paint=()=>loadPrices().then(list=>{
+    if(!box.isConnected)return;
+    const branches=latest?.active?latest.branches:pickedBranches();
+    const options=classPrices(list,branches);
+    const chosen=seatClasses();
+    for(const c of chosen)if(!options.some(o=>o.category===c))options.push({category:c});
+    box.replaceChildren();
+    const any=button(box,"Any class",()=>setClasses([]),"outline");
+    any.setAttribute("aria-pressed",String(!chosen.length));
+    for(const o of options){
+      const b=button(box,categoryName(o.category)+(o.min?" "+priceRange(o):""),()=>{
+        const now=new Set(seatClasses());
+        if(now.has(o.category))now.delete(o.category);else now.add(o.category);
+        setClasses([...now]);
+      },"outline");
+      b.dataset.category=o.category;
+      b.setAttribute("aria-pressed",String(chosen.includes(o.category)));
+    }
+    if(note)note.textContent=options.some(o=>o.min)?"Today’s prices at your branches, per ticket. A new release can cost more.":
+      "Prices are unavailable right now. You can still choose Any class.";
+  });
+  box.paint();
+  return box;
 }
 function preferredZone(parent){
   const region=node(parent,"details","","zone-picker");
   const label=node(region,"summary");
   // Seat class comes first. Suggested seats, alerts and auto-booking stay in it.
   node(region,"strong","Seat class","picker-title");
-  const classBox=node(region,"div","","day-picker class-picker");
-  classBox.setAttribute("role","group");classBox.setAttribute("aria-label","Seat class");
-  const classNote=node(region,"small","Loading today’s prices…");
-  function paintClasses(){
-    loadPrices().then(list=>{
-      if(!classBox.isConnected)return;
-      const branches=latest?.active?latest.branches:pickedBranches();
-      const options=classPrices(list,branches);
-      const chosen=seatClasses();
-      for(const c of chosen)if(!options.some(o=>o.category===c))options.push({category:c});
-      classBox.replaceChildren();
-      const any=button(classBox,"Any class",()=>{remember("seat-classes",[]);changeClasses()},"outline");
-      any.setAttribute("aria-pressed",String(!chosen.length));
-      for(const o of options){
-        const b=button(classBox,categoryName(o.category)+(o.min?" "+priceRange(o):""),()=>{
-          const now=new Set(seatClasses());
-          if(now.has(o.category))now.delete(o.category);else now.add(o.category);
-          remember("seat-classes",[...now]);changeClasses();
-        },"outline");
-        b.dataset.category=o.category;
-        b.setAttribute("aria-pressed",String(chosen.includes(o.category)));
-      }
-      classNote.textContent=options.some(o=>o.min)?"Today’s prices at your branches, per ticket. A new release can cost more.":
-        "Prices are unavailable right now. You can still choose Any class.";
-    });
-  }
-  function changeClasses(){checkedSeats.clear();paintClasses();summary();persistPrefs(info);refreshAutoBook()}
-  paintClasses();
-  region.addEventListener("toggle",()=>{if(region.open)paintClasses()});
+  const classBox=classChips(region,true);
+  region.addEventListener("toggle",()=>{if(region.open)classBox.paint()});
+  // A class chosen in the Auto-book box shows here too.
+  const onClasses=()=>{
+    if(!region.isConnected)return document.removeEventListener("showbell-classes",onClasses);
+    classBox.paint();summary();
+  };
+  document.addEventListener("showbell-classes",onClasses);
   node(region,"strong","Showtime and days","picker-title");
   const times=node(region,"select","","show-filter");
   times.setAttribute("aria-label","Preferred showtime");
@@ -287,11 +304,11 @@ function preferredZone(parent){
   function summary(){
     const where=area.querySelector('[aria-pressed="true"]')?.textContent||"Middle center";
     const classes=seatClasses();
-    label.textContent=(classes.length?classSummary(classes)+" · ":"")+where+" · "+times.selectedOptions[0].textContent+" · "+daySummary(showDays());
+    label.textContent=(classes.length?classSummary(classes):"Any class")+" · "+where+" · "+times.selectedOptions[0].textContent+" · "+daySummary(showDays());
   }
   summary();
   node(region,"small","Days decide which shows alert you. Seat class, showtime and seat area choose the suggested seats.");
-  const info=node(region,"small");
+  const info=node(region,"small","","prefs-status");
   info.setAttribute("role","status");
 }
 function phoneSettings(side){
@@ -608,7 +625,11 @@ function autoBook(box,state,movie){
       " · "+armed.branches+(armed.branches===1?" branch":" branches")+" · up to ৳"+armed.maxPrice.toLocaleString("en-US")+" each";
     node(box,"p",{armed:"Armed · "+limits+".",triggered:"Tickets opened. Picking seats in the new tab.",booking:"Checkout started. Check the Cineplex tab."}[armed.state]).setAttribute("role","status");
     if(armed.state==="armed")node(box,"small",armed.lastCheck?"Checked "+timeString(armed.lastCheck/1000)+(armed.lastError?" · "+armed.lastError:" · every 30 seconds"):"Checking…");
+    const anyClass=armed.state==="armed"&&!armed.classes?.length;
+    if(anyClass)node(box,"small","Books whichever class has the best seats within your price. To book one class only, tap Change class, choose it and arm again.");
     const row=node(box,"div","","arm-actions");
+    // Changing the class means arming again, so this disarms first and shows the classes.
+    if(anyClass){const change=button(row,"Change class",()=>{},"outline");change.dataset.showbellDisarm="1"}
     const off=button(row,"Disarm",()=>{},"outline");off.dataset.showbellDisarm="1";
     voiceTest(row);
     node(box,"small",keep);
@@ -616,9 +637,11 @@ function autoBook(box,state,movie){
   }
   if(armed?.film===state.film&&armed.ended)node(box,"small",armed.ended);
   if(armed?.state==="armed")node(box,"small","Armed for "+armed.title+". Arming this film replaces it.");
-  // The alert's settings decide what to book. Only the price limit is set here.
+  // The alert's tickets and branches decide what to book. Class and price are set here too.
   const classes=seatClasses();
   node(box,"p",tickets(state.count)+" · "+(classes.length?classSummary(classes):"Any class")+" · "+branchSummary(state.branches),"auto-what");
+  node(box,"strong","Seat class","picker-title");
+  classChips(box,false);
   const seats=state.count+(state.count===1?" seat":" seats");
   node(box,"p",state.shows?.length?"Shows are open. Arming books the earliest one within your price right away: the extension picks the best "+
     seats+" and goes to checkout once.":"When a matching show opens, the extension opens it, picks the best "+seats+" within your price and goes to checkout once.");
@@ -628,7 +651,7 @@ function autoBook(box,state,movie){
   input.type="number";input.min="50";input.max="10000";input.step="50";input.inputMode="numeric";input.placeholder="1000";
   const key="auto-max."+state.film+"."+classes.join(",");
   input.dataset.key="auto-max";input.value=saved(key)||"";
-  const hint=node(box,"small",classes.length?"":"Choose a seat class in the alert settings to fill this in, or type a price.");
+  const hint=node(box,"small",classes.length?"":"Any class books whichever class has the best seats within your price. Choose a class above to fill in its price.");
   const actions=node(box,"div","","arm-actions");
   const go=button(actions,"Arm auto-booking",()=>{},"primary","bell");
   voiceTest(actions);

@@ -32,7 +32,7 @@ Open [ShowBell](https://showbell.pages.dev/) on your phone or computer. You can 
 
 1. Choose a film under **Coming soon** and set the number of **Tickets**.
 2. Tap **Change** next to **Branches**. Pick your locations or **All branches**, then tap **Apply**.
-3. Optional: tap **Middle center · Any showtime · Any day** to choose a seat class, days, a showtime and a seat area. Each class shows today's price range at your branches, for example **Premium ৳400–800**. Suggested seats stay in the class you pick. Days decide which shows alert you. Keep **Any day** if the release date is unknown. **Alert me again when new shows open** is on by default.
+3. Optional: tap **Any class · Middle center · Any showtime · Any day** to choose a seat class, days, a showtime and a seat area. Each class shows today's price range at your branches, for example **Premium ৳400–800**. Suggested seats stay in the class you pick. Days decide which shows alert you. Keep **Any day** if the release date is unknown. **Alert me again when new shows open** is on by default.
 4. Open **Email & Telegram** and connect Telegram, email or both. Use **Send test** for each one and check your chat or inbox.
 5. Return to the film and tap **Watch for shows**. For push notifications, tap **Enable browser alerts** and allow notifications.
 
@@ -100,7 +100,7 @@ On desktop Chrome or Edge with extension **v1.3.1**, ShowBell can take a watched
 
 1. Set up an alert for the film with your branches, ticket count, days and seat class.
 2. Sign in to [Star Cineplex](https://starcineplex.com/) in the same browser profile.
-3. On the watch page, under **Auto-book on this computer**, check the maximum price per ticket. It is filled in from today's top price for your class at your branches. Change it if you like, then click **Arm auto-booking**. Check the limits and confirm. Click **Test voice** to hear the spoken alert.
+3. On the watch page, under **Auto-book on this computer**, choose a **Seat class** (or keep **Any class**) and check the maximum price per ticket. It is filled in from today's top price for your class at your branches. A class chosen here also applies to your alert and suggested seats. Armed with **Any class**, the box offers **Change class**, which disarms so you can pick a class and arm again. Change it if you like, then click **Arm auto-booking**. Check the limits and confirm. Click **Test voice** to hear the spoken alert.
 
 While armed, the extension checks the film's schedule every 30 seconds. When a show at your branches and days opens with enough seats in your class within your price, it opens that show in ShowBell and picks the best seats there. Suggested groups come first, then the best group in your class. It never books another class. If the film is already selling, arming books the earliest matching show right away. It then continues to Cineplex checkout once, without asking again. It notifies you and speaks when tickets open, when the Cineplex security check appears, and when payment is ready.
 

@@ -605,9 +605,18 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(price.input_value(), "450", "filled from today's Premium price")
         # The class picker offers classes at the chosen branch only, with today's prices.
         page.locator(".zone-picker summary").click()
-        self.assertEqual(page.locator(".class-picker button").all_inner_texts(),
-                         ["Any class", "Premium ৳400–450", "VIP ৳900"])
-        self.assertEqual(page.locator(".class-picker [aria-pressed=true]").all_inner_texts(), ["Premium ৳400–450"])
+        for where in (".zone-picker", ".auto-book"):
+            self.assertEqual(page.locator(where + " .class-picker button").all_inner_texts(),
+                             ["Any class", "Premium ৳400–450", "VIP ৳900"])
+            self.assertEqual(page.locator(where + " .class-picker [aria-pressed=true]").all_inner_texts(), ["Premium ৳400–450"])
+        # The class can be changed right in the Auto-book box, and the alert settings follow.
+        page.locator(".auto-book .class-picker").get_by_role("button", name="Any class").click()
+        page.get_by_text("2 tickets · Any class · Bashundhara City", exact=True).wait_for()
+        page.wait_for_function("document.querySelector('.zone-picker summary').textContent.startsWith('Any class · Middle center')")
+        self.assertEqual(page.locator(".zone-picker .class-picker [aria-pressed=true]").all_inner_texts(), ["Any class"])
+        page.locator(".auto-book .class-picker").get_by_role("button", name="Premium ৳400–450").click()
+        page.get_by_text("2 tickets · Premium · Bashundhara City", exact=True).wait_for()
+        self.assertEqual(price.input_value(), "450")
         price.fill("500")
         arm = page.get_by_role("button", name="Arm auto-booking")
         prompts = []
