@@ -1,0 +1,26 @@
+{
+  "name": "showbell",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Ticket alerts, showtimes and seat planning for Star Cineplex in Bangladesh.",
+  "main": "worker.mjs",
+  "scripts": {
+    "test": "node --test test.mjs",
+    "prepare-site": "node setup.mjs",
+    "deploy": "node setup.mjs && wrangler deploy",
+    "deploy:pages": "cd pages && wrangler pages deploy site --project-name showbell --branch main --force"
+  },
+  "keywords": ["cinema", "ticket-alerts", "cloudflare-workers"],
+  "author": "Tanzamul-Azad",
+  "license": "ISC",
+  "devDependencies": {
+    "@napi-rs/keyring": "^1.3.0",
+    "fflate": "0.8.2",
+    "miniflare": "5.20261207.1",
+    "wrangler": "^4.172.1"
+  },
+  "dependencies": {
+    "@block65/webcrypto-web-push": "^2.0.0"
+  },
+  "type": "module"
+}

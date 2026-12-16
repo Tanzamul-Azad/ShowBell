@@ -1,0 +1,122 @@
+<p align="center">
+  <a href="https://showbell.pages.dev/"><img src="assets/icon-192.png" width="72" height="72" alt="ShowBell ticket icon"></a>
+</p>
+
+<h1 align="center">ShowBell</h1>
+
+<p align="center">
+  Find a show, get a ticket alert and pick seats together at Star Cineplex in Bangladesh.
+</p>
+
+<p align="center">
+  <strong><a href="https://showbell.pages.dev/">Open ShowBell</a></strong> &nbsp; · &nbsp;
+  <a href="https://showbell.pages.dev/?demo=1">Try the demo</a> &nbsp; · &nbsp;
+  <a href="https://showbell.pages.dev/?now=1">Now showing</a> &nbsp; · &nbsp;
+  <a href="https://showbell.pages.dev/?setup=1">Extension setup</a>
+</p>
+
+[![ShowBell film catalogue with an alert for two tickets at Bashundhara City and Shimanto Shambhar](docs/images/catalogue.png)](https://showbell.pages.dev/)
+
+**Waiting for a release?** Pick a film and your branches. ShowBell checks the public schedule about once a minute, even when your PC is off. You can get an alert by email, Telegram or browser notification.
+
+**Going to the cinema today?** Open [Now showing](https://showbell.pages.dev/?now=1) to compare showtimes, ticket prices and available seats. Your existing alert stays active.
+
+**Just exploring?** Open the [demo](https://showbell.pages.dev/?demo=1) and tap **Play full walkthrough**. Hear the chime, see the suggested seats and preview checkout without sending messages or holding seats.
+
+## Set up your first alert
+
+Open [ShowBell](https://showbell.pages.dev/) on your phone or computer. You can set up alerts without installing an extension or signing in to Cineplex.
+
+1. Choose a film under **Coming soon** and set the number of **Tickets**.
+2. Tap **Change** next to **Branches**. Pick your locations or **All branches**, then tap **Apply**.
+3. Open **Email & Telegram** and connect either or both. Use **Send test** for each connected channel and check your inbox or chat.
+4. Return to the film and tap **Watch for shows**. For push notifications, tap **Enable browser alerts** and allow notifications.
+
+| Choose a film and tickets | Pick your branches | Connect your alerts |
+| :---: | :---: | :---: |
+| ![Two tickets for Avengers: Doomsday](docs/images/alert.png) | ![Two branches selected in the branch picker](docs/images/branches.png) | ![Email verification and Telegram connection options](docs/images/notifications.png) |
+
+<details>
+<summary><strong>How do I connect and test notifications?</strong></summary>
+
+- **Email** — Enter your address, tap **Send code**, then enter the code and tap **Verify email**. The code expires in 10 minutes. If it takes a while, check Spam and All Mail.
+- **Telegram** — Tap **Connect Telegram**, open the private bot chat and tap **Start**. Return to ShowBell to send a test.
+- **iPhone** — In Safari, use **Share → Add to Home Screen**. Open ShowBell from that icon before setting up your watch and enabling push.
+- **Live release test** — In **Email & Telegram**, choose a film that is playing now and tap **Run live test**. If a matching show appears within five minutes, look for a message marked **TEST**. This leaves your main alert in place.
+
+Each browser keeps its own watch. Use the same browser to change or stop it. Clearing cookies can remove your access to a watch while the server continues checking. See [alert settings and limits](SHOWBELL.md).
+
+</details>
+
+## Pick seats for a show
+
+1. In [Now showing](https://showbell.pages.dev/?now=1), choose a film, your branches and ticket count. Tap **View showtimes**.
+2. Find a date, branch and time that work for you. Tap **Choose seats**.
+3. Compare the price categories. **Lowest** marks the cheapest option. ShowBell looks for seats together in the middle or back rows first. Tap the map to change the suggested seats.
+
+![Dune seat map showing two Regular seats for ৳800 and the selected Premium pair J14 and J15 for ৳900 before fees](docs/images/seats.png)
+
+In this example, choosing Regular saves ৳100 for two tickets, but the suggested pair is in the front rows. Prices and availability can change. Use **Refresh seats** before continuing.
+
+| Your device | How to continue |
+| --- | --- |
+| Phone or browser without the extension | Tap **Choose manually on Cineplex**. Select the seats again on the official cinema map. |
+| Desktop Chrome or Edge with the extension | Click **Select & continue**. Confirm the exact show, seats and subtotal. The extension checks the map again, selects the approved seats and presses **Continue** once if the details match. |
+
+> [!IMPORTANT]
+> Picking seats in ShowBell does not reserve them. Confirming a selection on a live show can place a temporary hold at Cineplex. Only Cineplex can confirm the hold. Complete sign-in, any security checks and payment yourself on the official site.
+
+### Install auto-select on desktop
+
+1. Open the [setup guide](https://showbell.pages.dev/?setup=1) and click **Download extension**. Extract the [ZIP file](https://showbell.pages.dev/assets/ShowBell-Chrome.zip) into a folder you will keep.
+2. Enter `chrome://extensions` in Chrome or `edge://extensions` in Edge. Turn on **Developer mode**.
+3. Click **Load unpacked** and select the extracted folder containing `manifest.json`.
+4. Return to the guide and click **Check installation**. If a seat map is already open, use **Refresh & restore seats**. Sign in to [Star Cineplex](https://starcineplex.com/) in the same browser profile.
+
+## Run ShowBell yourself
+
+The [hosted app](https://showbell.pages.dev/) works without a local server. To run the local dashboard on Windows, install Git and Python 3.10 or newer and have Microsoft Edge available.
+
+```powershell
+git clone https://github.com/Tanzamul-Azad/ShowBell.git
+cd ShowBell
+python run.py
+```
+
+The launcher installs dependencies and opens [localhost on port 8765](http://127.0.0.1:8765/). It also makes the dashboard available on your local network. Use trusted Wi-Fi and keep the PC awake for local monitoring. Press **Ctrl+C** to stop the server.
+
+| Guide | What it covers |
+| --- | --- |
+| [Windows](WINDOWS.md) | Local dashboard, phone pairing and the desktop helper |
+| [Cloudflare](SHOWBELL.md) | Pages, Workers, D1, scheduled checks, email and Telegram |
+| [Docker](CLOUD.md) | Running the Python service on an always-on host |
+| [Browser extension](Chrome-Extension/) | Seat selection and the checkout handoff |
+
+<details>
+<summary><strong>Run the offline tests</strong></summary>
+
+From the repository root, use Node.js 22.13 or newer for the Cloudflare service.
+
+```sh
+cd showbell
+npm ci
+npm test
+npm run prepare-site
+```
+
+For the Windows and extension tests, start from the repository root in PowerShell.
+
+```powershell
+python -m venv .phone-env
+.phone-env\Scripts\python.exe -m pip install -r requirements-phone.txt
+.phone-env\Scripts\python.exe -m playwright install chromium
+.phone-env\Scripts\python.exe -m unittest test_ticket_alert test_phone test_extension
+```
+
+The browser tests use sample cinema pages. They do not place bookings or make payments.
+
+</details>
+
+---
+
+ShowBell is an independent project by **[Tanzamul-Azad](https://github.com/Tanzamul-Azad)**. It is unaffiliated with Star Cineplex. The screenshots show sample availability. Alert delivery depends on the cinema schedule, network and notification services.

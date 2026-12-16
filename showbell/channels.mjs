@@ -1,0 +1,239 @@
+import {movies,locations} from "./cinema.mjs";
+const origin="https://showbell.pages.dev";
+const now=()=>Math.floor(Date.now()/1000);
+const key=()=>crypto.randomUUID().replaceAll("-","");
+const stmt=(db,sql,...args)=>db.prepare(sql).bind(...args);
+const first=(...args)=>stmt(...args).first();
+const run=async(...args)=>(await stmt(...args).run()).meta.changes;
+const reply=(body={ok:true},status=200)=>Response.json(body,{status,headers:{"cache-control":"private, no-store"}});
+const fail=(detail,status=400)=>reply({detail},status);
+const lifetime=90*86400;
+export async function hash(value){
+  const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));
+  return Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,"0")).join("");
+}
+async function limit(db,name,n,seconds){
+  const t=now();
+  return run(db,"INSERT INTO channel_limits(key,n,expires) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET n=CASE WHEN expires<=? THEN 1 ELSE n+1 END,expires=CASE WHEN expires<=? THEN excluded.expires ELSE expires END WHERE expires<=? OR n<?",
+    name,t+seconds,t,t,t,n);
+}
+const mailOnline=db=>first(db,"SELECT remaining FROM mail_service WHERE id=1 AND heartbeat>?",now()-240);
+const getChannel=(db,device,kind)=>first(db,"SELECT * FROM channels WHERE device=? AND kind=? AND expires>?",device,kind,now());
+async function startTrial(env,device,film){
+  const db=env.DB,t=now(),id="trial:"+device;
+  const last=await first(db,"SELECT started FROM alerts WHERE device=?",id);
+  if(last?.started>Date.now()-900000)return fail("Wait 15 minutes between live tests.",429);
+  const email=await getChannel(db,device,"email"),telegram=await getChannel(db,device,"telegram");
+  if(!email?.confirmed&&!telegram?.confirmed)return fail("Connect email or Telegram first.");
+  if(email?.confirmed&&!(await mailOnline(db))?.remaining)return fail("Email is currently unavailable.",503);
+  if(telegram?.confirmed&&!env.TELEGRAM_BOT_TOKEN)return fail("Telegram is currently unavailable.",503);
+  const current=await first(db,"SELECT watch FROM alerts WHERE device=?",device);
+  const prefs=JSON.parse(current?.watch||"{}");
+  if(!film||film===prefs.film)return fail("Choose another film for the test.");
+  if(!await limit(db,"trial-request:"+device,5,3600))return fail("Try again later.",429);
+  const movie=(await movies()).find(m=>m.slug===film&&m.status==="now-showing");
+  if(!movie)return fail("Choose a film that is now showing.");
+  if(!await limit(db,"trial-day:"+device,3,86400)||!await limit(db,"trial-total",12,86400))
+    return fail("Daily live test limit reached. Your regular alerts are unaffected.",429);
+  const watch={film,id:movie.id,title:movie.title,branches:prefs.branches||locations.map((_,i)=>i),count:prefs.count||1};
+  const started=Date.now();
+  const saved=await run(db,"INSERT INTO alerts(device,watch,started,status,expires) VALUES(?,?,?,'Waiting for the next scheduled check.',?) ON CONFLICT(device) DO UPDATE SET started=excluded.started,watch=excluded.watch,status=excluded.status,expires=excluded.expires,alerted=NULL,updated=NULL,hits=NULL WHERE alerts.started<=?",
+    id,JSON.stringify(watch),started,t+300,started-900000);
+  if(!saved)return fail("A live test is already running.",429);
+  return reply();
+}
+async function status(env,device){
+  const db=env.DB, mail=await mailOnline(db);
+  const result={email:{ready:!!mail?.remaining},telegram:{ready:!!env.TELEGRAM_BOT_TOKEN}};
+  for(const kind of ["email","telegram"]){
+    const c=await getChannel(db,device,kind);
+    if(!c)continue;
+    const m=await first(db,"SELECT event,result,expires FROM channel_messages WHERE device=? AND kind=? ORDER BY rowid DESC LIMIT 1",device,kind);
+    Object.assign(result[kind],{connected:!!c.confirmed,pending:c.deadline>now(),
+      ...(kind==="email"&&!c.confirmed?{resendAt:c.requested+60,expiresAt:c.deadline}:{}),
+      address:kind==="email"?c.destination[0]+"•••@"+c.destination.split("@")[1]:undefined,
+      last:m?{event:m.event,result:m.result||(m.expires<=now()?"expired":"queued")}:undefined});
+  }
+  const trial=await first(db,"SELECT * FROM alerts WHERE device=?","trial:"+device);
+  if(trial){
+    const {title,film,count}=JSON.parse(trial.watch);
+    const show=JSON.parse(trial.hits||"[]")[0];
+    const active=!trial.alerted&&trial.expires>now();
+    result.trial={title,film,count,active,started:Math.floor(trial.started/1000),checked:trial.updated,found:trial.alerted,
+      show:show?.cutoff>Date.now()?show:undefined,
+      next:Math.ceil(trial.started/1000)+900,
+      description:show?show.branch+" · "+show.day+", "+show.label:active?trial.status:"Test ended without a match."};
+  }
+  return reply(result);
+}
+async function enqueue(db,c,event,body=""){
+  await run(db,"INSERT INTO channel_messages(id,device,kind,event,body,due,expires) SELECT ?,device,kind,?,?,?,? FROM channels WHERE optout=?",
+    key(),event,body,now(),now()+600,c.optout);
+}
+export async function notifyRecovery(db,job,state,env){
+  const t=now();
+  const queued=await run(db,"INSERT OR IGNORE INTO channel_messages(id,device,kind,started,event,body,due,expires) SELECT ?||kind,device,kind,?,?,?,?,? FROM channels WHERE device=? AND confirmed IS NOT NULL AND expires>? AND EXISTS (SELECT 1 FROM seat_plans WHERE device=? AND token=? AND state=?)",
+    job.token,job.started,state,job.token,t,Math.min(t+180,job.expires),job.device,t,job.device,job.token,state);
+  if(queued&&env?.TELEGRAM_BOT_TOKEN)await flushTelegram(env);
+}
+async function claim(db,kind,count){
+  if(!count)return [];
+  const t=now();
+  const {results}=await stmt(db,"SELECT m.*,c.destination,c.optout,a.watch,a.hits FROM channel_messages m JOIN channels c USING(device,kind) LEFT JOIN alerts a ON a.device=CASE WHEN m.event='trial' THEN 'trial:'||m.device ELSE m.device END WHERE m.kind=? AND m.due<=? AND m.expires>? AND c.expires>? AND (m.event='verify' AND c.deadline>? OR c.confirmed IS NOT NULL AND m.event!='verify') AND (m.started IS NULL OR m.started=a.started AND a.alerted IS NOT NULL) ORDER BY m.event='release' DESC,m.due LIMIT ?",kind,t,t,t,t,count).all();
+  const jobs=[];
+  for(const m of results){
+    const {id,destination:to,event}=m;
+    let subject="ShowBell test alert",body="Your ShowBell alerts are connected. This is a test.",booking;
+    if(event==="verify"){
+      subject="Verify your ShowBell email";
+      body="Your ShowBell code is "+m.body+". Enter it within 10 minutes. If you didn't request this, ignore this email.";
+    }else if(event==="ready"||event==="changed"){
+      const plan=await first(db,"SELECT show_id,choice FROM seat_plans WHERE device=? AND started=? AND token=? AND state=? AND expires>?",m.device,m.started,m.body,event,t);
+      if(!plan){
+        await run(db,"DELETE FROM channel_messages WHERE id=?",id);
+        continue;
+      }
+      const title=JSON.parse(m.watch).title.replace(/[\r\n]/g," ").slice(0,100);
+      const seats=JSON.parse(plan.choice).map(c=>c.seatId).join(", ");
+      subject="ShowBell · "+(event==="ready"?"Booking page responding":"Seat availability changed");
+      body=title+"\n"+(event==="ready"?"Booking page responded at the last check. Recheck "+seats+".":"Availability or price changed. Review nearby seats.")+
+        " No seats held.\n"+origin+"/?show="+plan.show_id;
+      if(event==="ready")body+="\n"+(booking="https://starcineplex.com/shows/"+plan.show_id+"/seats");
+    }else if(event==="release"||event==="trial"){
+      const show=JSON.parse(m.hits||"[]")[0];
+      const title=JSON.parse(m.watch).title.replace(/[\r\n]/g," ").slice(0,100);
+      const trial=event==="trial";
+      subject="ShowBell · "+(trial?"TEST · ":"")+title+" tickets";
+      body=(trial?"TEST · Live schedule check\n":"")+title+"\n"+(show?show.branch+" · "+show.day+", "+show.label:"A matching show was listed.");
+      if(!trial&&/^[a-f0-9-]{36}$/.test(show?.id)){
+        booking="https://starcineplex.com/shows/"+show.id+"/seats";
+        body+="\nBook this show on Star Cineplex\n"+booking;
+      }
+      body+=trial?"\nYour regular alert is unchanged. No seats held.":"\nAvailability can change. No seats are held.\nReview seats in ShowBell\n"+origin+"/?suggested=1";
+    }
+    if(event!=="verify")body+=kind==="email"?"\n\nStop these alerts\n"+origin+"/#unsubscribe="+m.optout:"\n\nSend /stop to disconnect.";
+    if(await run(db,"UPDATE channel_messages SET due=?,attempts=attempts+1 WHERE id=? AND due=? AND attempts=?",t+120,id,m.due,m.attempts))
+      jobs.push({id,to,subject,body,event,...(kind==="telegram"&&booking?{booking}:{})});
+  }
+  return jobs;
+}
+async function finish(db,id,kind,ok){
+  if(ok)await run(db,"UPDATE channel_messages SET due=NULL,result='sent',body='',expires=CASE WHEN event='trial' THEN ? ELSE expires END WHERE id=? AND kind=?",now()+86400,id,kind);
+  else await run(db,"UPDATE channel_messages SET due=CASE WHEN attempts<4 THEN ? END,result=CASE WHEN attempts>=4 THEN 'failed' END WHERE id=? AND kind=? AND result IS NULL",now()+45,id,kind);
+}
+async function mailWorker(req,db){
+  const secret=req.headers.get("Authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
+  if(!secret||!await first(db,"SELECT id FROM mail_service WHERE id=1 AND fingerprint=?",await hash(secret)))return fail("Unauthorized",403);
+  const {remaining,acks=[]}=await req.json();
+  if(!Number.isSafeInteger(remaining)||remaining<0||!Array.isArray(acks)||acks.length>10)return fail("Invalid batch");
+  for(const a of acks)if(typeof a.id==="string")await finish(db,a.id,"email",a.ok===true);
+  await run(db,"UPDATE mail_service SET heartbeat=?,remaining=? WHERE id=1",now(),remaining);
+  return reply({jobs:acks.length?[]:await claim(db,"email",Math.min(remaining,10))});
+}
+async function telegram(env,method,data){
+  const res=await fetch("https://api.telegram.org/bot"+env.TELEGRAM_BOT_TOKEN+"/"+method,{
+    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data),signal:AbortSignal.timeout(8000)});
+  if(!res.ok)return null;
+  return (await res.json()).result;
+}
+export async function flushTelegram(env){
+  if(!env.TELEGRAM_BOT_TOKEN)return;
+  const jobs=await claim(env.DB,"telegram",8);
+  for(const job of jobs){
+    const reply_markup=job.booking?{inline_keyboard:[[{text:"Book on Star Cineplex",url:job.booking}]]}:undefined;
+    const sent=await telegram(env,"sendMessage",{chat_id:job.to,text:job.body,reply_markup,link_preview_options:{is_disabled:true}}).catch(()=>null);
+    await finish(env.DB,job.id,"telegram",!!sent);
+  }
+}
+async function hook(req,env){
+  const db=env.DB;
+  if(!env.TELEGRAM_BOT_TOKEN||req.headers.get("X-Telegram-Bot-Api-Secret-Token")!==await hash("showbell-webhook-"+env.TELEGRAM_BOT_TOKEN))return fail("Unauthorized",403);
+  const {message:m}=await req.json();
+  if(m?.chat?.type!=="private"||!Number.isSafeInteger(m.chat.id)||m.chat.id<=0||m.chat.id!==m.from?.id||m.from.is_bot)return reply();
+  const id=String(m.chat.id);
+  const answer=text=>reply({method:"sendMessage",chat_id:m.chat.id,text});
+  if(m.text==="/stop"){
+    await run(db,"DELETE FROM channels WHERE destination=? AND kind='telegram'",id);
+    return answer("Disconnected from ShowBell.");
+  }
+  const code=m.text?.match(/^\/start ([a-f0-9]{32})$/)?.[1];
+  if(!code)return m.text==="/start"?answer("Open ShowBell → Email & Telegram → Connect Telegram, then tap Start."):reply();
+  const ok=await run(db,"UPDATE channels SET destination=?,confirmed=?,challenge=NULL,deadline=NULL,expires=? WHERE kind='telegram' AND challenge=? AND deadline>? AND confirmed IS NULL",id,now(),now()+lifetime,await hash(code),now());
+  return answer(ok?"ShowBell connected. Your ticket alerts will arrive here. Send /stop to disconnect.":"Link expired or used. Connect again from ShowBell.");
+}
+export async function service(req,env,path){
+  if(req.method!=="POST")return fail("POST required",405);
+  if(Number(req.headers.get("content-length"))>16384)return fail("Too large",413);
+  return path==="/api/mail-worker"?mailWorker(req,env.DB):hook(req,env);
+}
+export async function channels(req,env,ctx,device,path){
+  const db=env.DB,t=now();
+  if(req.method==="GET"&&path==="/api/channels"&&device)return status(env,device);
+  if(req.method!=="POST")return fail("Reload ShowBell.");
+  const input=await req.json();
+  if(path==="/api/channels/unsubscribe"&&/^[a-f0-9]{32}$/.test(input.token)){
+    await run(db,"DELETE FROM channels WHERE kind='email' AND optout=?",input.token);
+    return reply();
+  }
+  if(!device)return fail("Allow cookies and reload ShowBell.");
+  if(path==="/api/channels/trial")return startTrial(env,device,input.film);
+  const kind=input.kind;
+  if(!["email","telegram"].includes(kind))return fail("Choose an alert method.");
+  const c=await getChannel(db,device,kind);
+  if(path==="/api/channels/off"){
+    await run(db,"DELETE FROM channels WHERE device=? AND kind=?",device,kind);
+    return reply();
+  }
+  if(path==="/api/channels/verify"&&kind==="email"){
+    const code=String(input.code);
+    if(!c?.challenge||c.deadline<=t||!(/^\d{6}$/.test(code)))return fail("Enter a valid six-digit code.");
+    const match=c.challenge===await hash(device+c.optout+code);
+    if(!match){
+      await run(db,"UPDATE channels SET attempts=attempts+1 WHERE challenge=? AND attempts<5",c.challenge);
+      return fail("Incorrect code. After five attempts request a new one.");
+    }
+    if(!await run(db,"UPDATE channels SET confirmed=?,deadline=NULL,challenge=NULL,expires=? WHERE challenge=? AND attempts<5 AND deadline>?",t,t+lifetime,c.challenge,t))return fail("Request a new code.");
+    await run(db,"DELETE FROM channel_messages WHERE device=? AND kind='email' AND event='verify'",device);
+    return reply();
+  }
+  if(kind==="email"?!(await mailOnline(db))?.remaining:!env.TELEGRAM_BOT_TOKEN)return fail("This alert service is currently unavailable.",503);
+  if(path==="/api/channels/test"&&c?.confirmed){
+    if(!await run(db,"UPDATE channels SET last_test=? WHERE optout=? AND last_test<=?",t,c.optout,t-60))return fail("Try again in a minute.",429);
+    if(kind==="email"&&(!await limit(db,"test:"+await hash(c.destination),3,86400)||!await limit(db,"test-total",12,86400)))return fail("Daily test limit reached.",429);
+    await enqueue(db,c,"test");
+    if(kind==="telegram")ctx.waitUntil(flushTelegram(env));
+    return reply();
+  }
+  const resend=kind==="email"&&path==="/api/channels/resend";
+  if(resend&&(!c?.destination||c.confirmed||c.deadline<=t))return fail("Request a new email code.");
+  if(resend&&c.requested+60>t)return fail("Wait a minute before requesting another code.",429);
+  if((!resend&&path!=="/api/channels/connect")||c?.confirmed)return fail("Refresh your alert settings.");
+  const ip=req.headers.get("CF-Connecting-IP")||"local";
+  if(!await limit(db,"request:"+kind+await hash(ip),12,3600))return fail("Too many attempts. Try again later.",429);
+  const optout=key();
+  let destination=null,challenge,code,link;
+  if(kind==="email"){
+    destination=resend?c.destination:String(input.email||"").trim().toLowerCase();
+    if(destination.length>254||!/^[a-z0-9._%+-]{1,64}@[a-z0-9.-]+\.[a-z]{2,63}$/.test(destination))return fail("Enter one valid email address.");
+    const normalized=destination.replace(/^([^@]+)@(gmail|googlemail)\.com$/,(_,user)=>user.split("+")[0].replaceAll(".","")+"@gmail.com");
+    const recipient=await hash(normalized);
+    if(!await limit(db,"minute:"+recipient,1,60))return fail("Wait a minute before requesting another code.",429);
+    if(!await limit(db,"day:"+recipient,3,86400))return fail("Three codes requested in 24 hours. Use your latest code or try again tomorrow.",429);
+    if(!await limit(db,"verify-total",30,86400))return fail("Daily email limit reached. Try Telegram or browser alerts.",429);
+    code=String(100000+crypto.getRandomValues(new Uint32Array(1))[0]%900000);
+    challenge=await hash(device+optout+code);
+  }else{
+    const me=await telegram(env,"getMe",{});
+    if(!/^\w{5,32}$/.test(me?.username||""))return fail("Telegram is unavailable.",503);
+    code=key();challenge=await hash(code);
+    link="https://t.me/"+me.username+"?start="+code;
+  }
+  await run(db,"DELETE FROM channels WHERE device=? AND kind=? AND (confirmed IS NULL OR expires<=?)",device,kind,t);
+  if(!await run(db,"INSERT OR IGNORE INTO channels(device,kind,destination,challenge,deadline,requested,expires,optout) VALUES(?,?,?,?,?,?,?,?)",device,kind,destination,challenge,t+600,t,t+600,optout))return fail("Refresh your settings.");
+  if(kind==="email")await enqueue(db,{optout},"verify",code);
+  return reply({link});
+}
+export async function cleanupChannels(db){
+  if(now()%3600>=60)return;
+  for(const table of ["channels","channel_messages","channel_limits"])await run(db,"DELETE FROM "+table+" WHERE expires<=?",now());
+}

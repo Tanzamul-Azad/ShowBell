@@ -1,0 +1,335 @@
+"""Exercise the actual unpacked extension against an intercepted, offline seat map."""
+
+from pathlib import Path
+import os
+from urllib.parse import urlsplit
+from threading import Thread
+import time
+import unittest
+
+from playwright.sync_api import sync_playwright
+
+from checkout import Approval
+from test_ticket_alert import FILM, SHOW, MAP, URL, row
+
+
+EXT = Path(__file__).resolve().parent / "Chrome-Extension"
+FIXTURE = MAP.split("</div><button onclick=")[0] + """
+</div>
+<span id="total" aria-label="Total: ৳0">৳0</span>
+<button id="checkout" disabled>Continue</button>
+<button id="pay">Pay now</button>
+<script>
+window.calls = {checkout:0, pay:0};
+document.getElementById("checkout").onclick=()=>calls.checkout++;
+document.getElementById("pay").onclick=()=>calls.pay++;
+document.querySelector('[role=grid]').addEventListener("click",()=>{
+    const n=document.querySelectorAll('[aria-selected=true]').length;
+    const amount=n*400;
+    document.getElementById("total").setAttribute("aria-label","Total: ৳"+amount);
+    const button=document.getElementById("checkout");
+    button.disabled=false;
+    button.setAttribute("aria-label","Proceed to checkout with "+n+" seats for ৳"+amount);
+});
+</script>
+"""
+
+
+class CheckoutTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.p = sync_playwright().start()
+        executable = os.environ.get("SHOWBELL_TEST_CHROMIUM", cls.p.chromium.executable_path)
+        if not Path(executable).is_file():
+            cls.p.stop()
+            raise unittest.SkipTest("Install Playwright Chromium for unpacked extension tests.")
+        cls.context = cls.p.chromium.launch_persistent_context(
+            "", executable_path=executable, headless=True,
+            args=[f"--disable-extensions-except={EXT}", f"--load-extension={EXT}"])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.context.close()
+        cls.p.stop()
+
+    def check_page(self, html, approved=True):
+        page = self.context.new_page()
+        self.addCleanup(page.close)
+        page.route("https://**/*", lambda r: r.fulfill(
+            content_type="text/html; charset=utf-8", body=html))
+        if approved:
+            with Approval(URL, FILM, SHOW, row("D", [1, 2])) as plan:
+                plan.deadline = time.monotonic() + 5
+                worker = Thread(target=plan.wait_for_extension)
+                worker.start()
+                page.goto(plan.url)
+                worker.join()
+                self.assertTrue(plan.claimed)
+        else:
+            page.goto(URL)
+        page.wait_for_timeout(1100)
+        return page
+
+    def test_exact_approval_continues_once_never_pays(self):
+        page = self.check_page(FIXTURE)
+        page.wait_for_function("calls.checkout===1",timeout=4000)
+        self.assertEqual(page.evaluate("calls"), {"checkout": 1, "pay": 0})
+        self.assertEqual(page.locator('[aria-selected=true]').count(), 2)
+
+    def test_waits_for_cinema_readiness_before_continue(self):
+        page = self.check_page(FIXTURE+'<p id="pending">This show needs a quick security check before seats are held.</p>')
+        page.wait_for_timeout(900)
+        self.assertEqual(page.evaluate("calls"), {"checkout":0,"pay":0})
+        self.assertEqual(page.locator('[aria-selected=true]').count(), 2)
+        page.evaluate("document.querySelector('#pending').remove()")
+        page.wait_for_function("calls.checkout===1",timeout=4000)
+        self.assertEqual(page.evaluate("calls"), {"checkout":1,"pay":0})
+
+    def test_successful_transition_stops_at_payment_options(self):
+        page=self.check_page(FIXTURE+"""
+          <script>
+          document.getElementById('checkout').onclick=()=>{
+            calls.checkout++;
+            history.pushState(null,'','/checkout');
+            document.querySelector('[role=grid]').remove();
+            const title=document.createElement('h1');
+            title.textContent='Payment method';
+            document.body.append(title);
+          };
+          </script>""")
+        page.get_by_text("Payment method",exact=True).wait_for(timeout=4500)
+        page.get_by_text("Continue requested once",exact=False).wait_for(state="hidden",timeout=2500)
+        self.assertEqual(page.evaluate("calls"),{"checkout":1,"pay":0})
+
+    def test_price_change_stops_before_clicking(self):
+        page = self.check_page(FIXTURE.replace("Premium, ৳400", "Premium, ৳500"))
+        self.assertEqual(page.evaluate("calls"), {"checkout": 0, "pay": 0})
+        self.assertEqual(page.locator('[aria-selected=true]').count(), 0)
+
+    def test_plain_show_url_does_nothing(self):
+        page = self.check_page(FIXTURE, approved=False)
+        self.assertEqual(page.locator('[aria-selected=true]').count(), 0)
+
+    def test_friend_demo_stays_local_even_with_extension(self):
+        root=EXT.parent
+        unexpected=[]
+        def route(r):
+            url=urlsplit(r.request.url)
+            if url.hostname=="showbell.pages.dev" and url.path=="/":
+                html=(root/"dashboard.html").read_text(encoding="utf-8")
+                return r.fulfill(content_type="text/html; charset=utf-8",body=html.replace(
+                    "<head>",'<head><meta name="showbell-cloud" content="1">'))
+            if url.hostname=="showbell.pages.dev" and url.path.startswith("/assets/"):
+                return r.fulfill(path=root/url.path.lstrip("/"))
+            unexpected.append(url.path)
+            return r.abort()
+        self.context.route("**/*",route)
+        self.addCleanup(self.context.unroute,"**/*",route)
+        page=self.context.new_page()
+        self.addCleanup(page.close)
+        page.set_default_timeout(5000)
+        page.set_viewport_size({"width":390,"height":844})
+        page.goto("https://showbell.pages.dev/?demo=1")
+        page.get_by_role("button",name="Play full walkthrough").click()
+        page.get_by_text("Tickets available",exact=True).wait_for()
+        page.locator(".seat-plan[open]").wait_for()
+        self.assertEqual(page.locator("[data-showbell-plan]").count(),0)
+        page.get_by_text("Payment method",exact=True).wait_for(timeout=6500)
+        page.get_by_text("F07, F08",exact=True).wait_for()
+        page.get_by_role("button",name="Change preferences").click()
+        page.get_by_label("Tickets").select_option("3")
+        page.get_by_label("Branch",exact=True).select_option("Bashundhara City")
+        page.get_by_label("Seats",exact=True).select_option("Back")
+        page.get_by_role("button",name="Start demo alert").click()
+        page.get_by_role("button",name="Choose seats").click()
+        page.get_by_role("button",name="Preview checkout").click()
+        page.get_by_text("J06, J07, J08",exact=True).wait_for()
+        page.get_by_text("৳1,200",exact=True).wait_for()
+        self.assertFalse(page.evaluate("document.documentElement.scrollWidth>innerWidth"))
+        self.assertEqual(unexpected,[])
+
+    def test_web_user_replaces_suggestion_and_approves_exact_seats(self):
+        # All hosts are intercepted. Exercise the real ShowBell UI and both content scripts.
+        root = EXT.parent
+        link = "https://starcineplex.com/shows/00000000-0000-0000-0000-000000000001/seats"
+        branch = "Bashundhara City Shopping Mall"
+        show = dict(id=link.split("/")[-2], branch=branch, day="17 Dec",
+                    label="1:15 PM 2D", link=link, available=4, compared=True,
+                    prices={"premium":40000}, groups=[])
+        data = dict(film="sample", active=True, started=77, count=2, branches=[0], shows=[show])
+        seats = [dict(row="D", column=n, category="premium", price=40000,
+                      seatId=f"D0{n}", available=True) for n in range(1,5)]
+        seats.append(dict(row="D",column=26,category="premium",price=40000,
+                          seatId="D22",available=False))
+        screen = FIXTURE.replace('<div role="grid">','<div role="grid">'+
+                                 MAP.split('<div role="grid">')[1].split('</div>')[0]
+                                 .replace("D01","D03").replace("D02","D04"))
+        def route(r):
+            url = urlsplit(r.request.url)
+            if r.request.url.split("#")[0]==link:
+                return r.fulfill(content_type="text/html; charset=utf-8",body=screen)
+            if url.hostname not in ("showbell.pages.dev","offline.test"):
+                return r.abort()
+            if url.path=="/":
+                html=(root/"dashboard.html").read_text(encoding="utf-8")
+                return r.fulfill(content_type="text/html; charset=utf-8",body=html.replace(
+                    "<head>",'<head><meta name="showbell-cloud" content="1">'))
+            if url.path in ["/assets/desk.js","/assets/phone.js","/assets/desk.css","/assets/Outfit.ttf"]:
+                return r.fulfill(path=root/url.path.lstrip("/"))
+            if url.path=="/assets/ShowBell-Chrome.zip":
+                return r.fulfill(content_type="application/zip",body=b"test-download")
+            if url.path=="/api/films":
+                return r.fulfill(json=dict(cloud=True,hosted=True,locations=[branch],
+                                           films=[dict(slug="sample",title="Sample",status="now-showing")]))
+            if url.path=="/api/status":
+                return r.fulfill(json=data)
+            if url.path=="/api/channels":
+                return r.fulfill(json=dict(trial=dict(film="sample",count=2,show=show)))
+            if url.path=="/api/showtimes" and "id=" not in url.query:
+                return r.fulfill(json=dict(shows=[show]))
+            if url.path in ("/api/seats","/api/showtimes"):
+                return r.fulfill(json=dict(open=True,checkedAt=int(time.time()*1000),rows=["D"],
+                    fares=[dict(category="premium",price=40000,available=4,codes=["D01","D02"])],
+                    seats=seats,groups=[],suggestions=[dict(codes=["D01","D02"],label="D01 D02 | Premium | BDT 800")]))
+            return r.fulfill(json={})
+        self.context.route("**/*",route)
+        self.addCleanup(self.context.unroute,"**/*",route)
+        page=self.context.new_page()
+        self.addCleanup(page.close)
+        page.set_default_timeout(5500)
+        # The second test origin has no matching content script. Refreshing must
+        # restore the trial pair without sending anything to the cinema.
+        mobile=self.context.browser.new_context(is_mobile=True,has_touch=True,
+            user_agent="Mozilla/5.0 (Linux; Android 14) Chrome/143.0.0.0 Mobile Safari/537.36",
+            viewport={"width":390,"height":844},service_workers="block")
+        self.addCleanup(mobile.close)
+        mobile.route("**/*",route)
+        phone=mobile.new_page()
+        phone.goto("https://offline.test/?setup=1")
+        phone.get_by_text("edge://extensions",exact=True).wait_for(timeout=5000)
+        self.assertFalse(phone.get_by_role("button",name="Check installation").count())
+        self.assertFalse(phone.evaluate("document.documentElement.scrollWidth>innerWidth"))
+        phone.goto("https://offline.test/?trial="+show["id"])
+        phone.get_by_text("4 available · Selected D01, D02",exact=True).wait_for(timeout=5500)
+        self.assertFalse(phone.get_by_role("dialog",name="Set up auto-select").is_visible())
+        self.assertFalse(phone.get_by_role("button",name="Set up auto-select").is_visible())
+        edge=self.context.browser.new_context(
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0",
+            service_workers="block")
+        self.addCleanup(edge.close)
+        edge.route("**/*",route)
+        guide=edge.new_page()
+        guide.set_default_timeout(5000)
+        guide.goto("https://offline.test/?setup=1")
+        guide.get_by_text("edge://extensions",exact=True).wait_for()
+        self.assertEqual(guide.get_by_text("chrome://extensions",exact=True).count(),0)
+        guide.get_by_role("button",name="Check installation").click()
+        guide.get_by_text("Extension not detected.",exact=False).wait_for()
+        guide.goto("https://offline.test/?trial="+show["id"])
+        guide.get_by_role("dialog",name="Set up auto-select").get_by_text("edge://extensions",exact=True).wait_for()
+        page.goto("https://showbell.pages.dev/?setup=1")
+        page.get_by_text("The ShowBell extension is active",exact=False).wait_for()
+        self.assertEqual(page.get_by_role("link",name="Download extension").count(),0)
+        page.goto("https://offline.test/?setup=1")
+        page.get_by_text("chrome://extensions",exact=True).wait_for()
+        self.assertEqual(page.get_by_role("link",name="Download extension").get_attribute("href"),"/assets/ShowBell-Chrome.zip")
+        page.goto("https://offline.test/?trial="+show["id"])
+        popup=page.get_by_role("dialog",name="Set up auto-select")
+        popup.wait_for()
+        self.assertIn("Extract the ZIP",popup.inner_text())
+        self.assertEqual(popup.locator("ol").evaluate("e => getComputedStyle(e).listStyleType"),"decimal")
+        self.assertEqual(page.locator("html").get_attribute("lang"),"en")
+        with page.expect_download() as download:
+            popup.get_by_role("link",name="Download extension").click()
+        self.assertEqual(download.value.suggested_filename,"ShowBell-Chrome.zip")
+        popup.get_by_role("button",name="Not now").click()
+        page.get_by_role("button",name="Clear",exact=True).click()
+        for code in ("D03","D04"):
+            page.get_by_label(code+" · premium").click()
+        page.get_by_role("button",name="Set up auto-select").click()
+        with page.expect_navigation():
+            page.get_by_role("button",name="Refresh & restore seats").click()
+        page.get_by_text("4 available · Selected D03, D04",exact=True).wait_for()
+        self.assertFalse(popup.is_visible())
+        self.assertEqual(page.locator("[data-showbell-plan]").count(),0)
+        self.assertEqual(page.locator(".chair.picked").count(),2)
+        self.assertEqual(page.locator(".chair.picked").all_inner_texts(),["D03","D04"])
+        self.assertEqual(page.locator(".chair.taken").inner_text(),"")
+        self.assertTrue(page.get_by_label("D22 · premium · Unavailable").is_disabled())
+        page.set_viewport_size({"width":390,"height":844})
+        page.reload()
+        page.get_by_text("4 available · Selected D03, D04",exact=True).wait_for()
+        self.assertEqual(page.locator(".zoomed .chair.picked").all_inner_texts(),["D03","D04"])
+        page.get_by_role("button",name="Fit map",exact=True).click()
+        page.get_by_role("button",name="Zoom",exact=True).click()
+        self.assertEqual(page.locator(".zoomed .chair.picked").all_inner_texts(),["D03","D04"])
+        page.set_viewport_size({"width":1280,"height":800})
+        page.goto("https://showbell.pages.dev/?now=1")
+        page.get_by_role("button",name="View showtimes").click()
+        page.get_by_role("button",name="Choose seats").click()
+        page.get_by_role("button",name="Select & continue").wait_for()
+        self.assertFalse(popup.is_visible())
+        self.assertEqual(page.locator(".chair.picked").all_inner_texts(),["D01","D02"])
+        self.assertNotIn("Stop watching",page.locator("body").inner_text())
+        self.assertIn("seat="+show["id"],page.url)
+        page.get_by_label("D03 · premium").click()
+        self.assertEqual(page.locator(".chair.picked").all_inner_texts(),["D02","D03"])
+        seats[2]["available"]=False
+        page.get_by_role("button",name="Refresh seats",exact=True).click()
+        page.get_by_text("D03 unavailable or repriced",exact=False).wait_for()
+        self.assertEqual(page.locator(".chair.picked").all_inner_texts(),["D02"])
+        self.assertFalse(page.locator("[data-showbell-plan]").count())
+        seats[2]["available"]=True
+        page.goto("https://showbell.pages.dev/")
+        page.get_by_role("button",name="Choose seats").click()
+        page.get_by_role("button",name="Clear",exact=True).click()
+        for code in ("D03","D04"):
+            page.get_by_label(code+" · premium").click()
+        self.assertIn("Selected D03, D04",page.locator(".class-choice").inner_text())
+        prompts=[]
+        def approve(dialog):
+            prompts.append(dialog.message)
+            if "D03, D04 · BDT 800" in dialog.message:
+                dialog.accept()
+            else:
+                dialog.dismiss()
+        page.once("dialog",approve)
+        with self.context.expect_page(timeout=5500) as created:
+            page.get_by_role("button",name="Select & continue").click()
+        target=created.value
+        self.addCleanup(target.close)
+        target.wait_for_function("window.calls?.checkout===1",timeout=6000)
+        self.assertEqual(len(prompts),1)
+        page.get_by_text("Check the Cineplex tab.",exact=False).wait_for()
+        self.assertEqual(page.locator("[data-showbell-plan]").count(),0)
+        self.assertEqual(target.locator("[aria-selected=true]").all_inner_texts(),["D03","D04"])
+        self.assertEqual(target.evaluate("calls"),{"checkout":1,"pay":0})
+
+    def test_web_plan_exact_group_once_offline(self):
+        page = self.context.new_page()
+        self.addCleanup(page.close)
+        path = "/shows/00000000-0000-0000-0000-000000000001/seats"
+        self.context.route("https://starcineplex.com/**", lambda r: r.fulfill(
+            content_type="text/html; charset=utf-8",body=FIXTURE))
+        self.addCleanup(self.context.unroute, "https://starcineplex.com/**")
+        page.route("https://showbell.pages.dev/**",lambda r: r.fulfill(
+            content_type="text/html; charset=utf-8",body="<dialog open><button>Choose</button></dialog>"))
+        page.goto("https://showbell.pages.dev/")
+        page.wait_for_selector("html[data-showbell-extension]",timeout=4000)
+        page.locator("button").evaluate("(b,p)=>b.dataset.showbellPlan=JSON.stringify(p)",{
+            "title":"Sample","time":"1:15 PM","day":"17 Dec","branch":"Bashundhara City Shopping Mall",
+            "path":path,"expires":int(time.time()*1000)+45000,
+            "seats":[{"code":s,"category":"premium","price":400} for s in ("D01","D02")]})
+        page.once("dialog",lambda dialog:dialog.accept())
+        with self.context.expect_page(timeout=5000) as created:
+            page.locator("button").click()
+        target=created.value
+        self.addCleanup(target.close)
+        # The extension creates about:blank before navigating the new tab.
+        # Wait for the fixture to run, then verify the exact destination.
+        target.wait_for_function("window.calls?.checkout===1",timeout=6000)
+        self.assertEqual(target.url.split("#")[0], "https://starcineplex.com" + path)
+        self.assertEqual(target.evaluate("calls"), {"checkout":1,"pay":0})
+        target.reload()
+        target.wait_for_timeout(800)
+        self.assertEqual(target.evaluate("calls"), {"checkout":0,"pay":0})

@@ -1,0 +1,18 @@
+{
+  "manifest_version": 3,
+  "name": "ShowBell | Star Cineplex",
+  "version": "1.1.1",
+  "permissions": ["storage"],
+  "description": "Select the seat group approved in your local ShowBell, then press Continue once. Never handles payment or sign-in.",
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": { "service_worker": "worker.js" },
+  "content_scripts": [{
+    "matches": ["https://showbell.pages.dev/*"],
+    "js": ["planner.js"],
+    "run_at": "document_end"
+  },{
+    "matches": ["https://starcineplex.com/shows/*/seats*"],
+    "js": ["seats.js"],
+    "run_at": "document_start"
+  }]
+}

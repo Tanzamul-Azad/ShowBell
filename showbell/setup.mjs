@@ -1,0 +1,31 @@
+import {mkdirSync,readFileSync,writeFileSync,copyFileSync,existsSync} from "node:fs";
+import {rmSync} from "node:fs";
+import {fileURLToPath} from "node:url";
+import {zipSync} from "fflate";
+process.chdir(fileURLToPath(new URL(".",import.meta.url)));
+const old=existsSync("wrangler.jsonc")?JSON.parse(readFileSync("wrangler.jsonc","utf8")):{};
+const id=process.argv[2]||old.d1_databases?.[0]?.database_id||"00000000-0000-0000-0000-000000000000";
+if(!/^[a-f0-9-]{36}$/.test(id))throw Error("Invalid D1 ID");
+writeFileSync("wrangler.jsonc",JSON.stringify({
+  name:"showbell",main:"worker.mjs",compatibility_date:"2026-10-01",
+  workers_dev:false,preview_urls:false,
+  assets:{directory:"./public",binding:"ASSETS",run_worker_first:true,html_handling:"none"},
+  triggers:{crons:["* * * * *"]},
+  d1_databases:[{binding:"DB",database_name:"showbell-watches",database_id:id}],
+  observability:{enabled:false}
+},null,2));
+mkdirSync("public/assets",{recursive:true});
+// The web edition never needs to connect to the Windows helper.
+const extension=JSON.parse(readFileSync("../Chrome-Extension/manifest.json","utf8"));
+delete extension.host_permissions;
+extension.description="Select seats you confirm in ShowBell and press Continue once on Star Cineplex. Sign-in and payment stay with you.";
+const files={"manifest.json":Buffer.from(JSON.stringify(extension,null,2))};
+for(const file of ["planner.js","seats.js","worker.js"])files[file]=readFileSync("../Chrome-Extension/"+file);
+writeFileSync("public/assets/ShowBell-Chrome.zip",zipSync(files,{level:9,mtime:new Date(2020,0,1)}));
+for(const name of ["desk.css","desk.js","phone.js","demo.js","desk.webmanifest","sw.js","OFL.txt","Outfit.ttf","icon-192.png","icon-512.png"]){
+  const source="../assets/"+name, dest="public/"+(name==="sw.js"?name:"assets/"+name);
+  copyFileSync(source,dest);
+}
+const page=readFileSync("../dashboard.html","utf8").replace("<head>",'<head><meta name="showbell-cloud" content="1">');
+writeFileSync("public/index.html",page);
+for(const file of ["public/unlock.html","public/assets/unlock.js"])rmSync(file,{force:true});

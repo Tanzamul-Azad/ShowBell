@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!requirements.txt
+!requirements-phone.txt
+!cloud_server.py
+!mobile_server.py
+!ticket_alert.py
+!checkout.py
+!seats.py
+!dashboard.html
+!assets/
+!assets/**
