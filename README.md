@@ -32,7 +32,7 @@ Open [ShowBell](https://showbell.pages.dev/) on your phone or computer. You can 
 
 1. Choose a film under **Coming soon** and set the number of **Tickets**.
 2. Tap **Change** next to **Branches**. Pick your locations or **All branches**, then tap **Apply**.
-3. Optional: tap **Any class · Middle center · Any showtime · Any day** to choose a seat class, days, a showtime and a seat area. Each class shows today's price range at your branches, for example **Premium ৳400–800**. Suggested seats stay in the class you pick. Days decide which shows alert you. Keep **Any day** if the release date is unknown. **Alert me again when new shows open** is on by default.
+3. Optional: below **Watch for shows**, the settings are already open. Choose a seat class, days, a showtime and a seat area. Each class shows today's price range at your branches, for example **Premium ৳400–800**. Suggested seats stay in the class you pick. Days decide which shows alert you. Keep **Any day** if the release date is unknown. **Alert me again when new shows open** is on by default.
 4. Open **Email & Telegram** and connect Telegram, email or both. Use **Send test** for each one and check your chat or inbox.
 5. Return to the film and tap **Watch for shows**. For push notifications, tap **Enable browser alerts** and allow notifications.
 

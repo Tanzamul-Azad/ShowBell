@@ -311,10 +311,15 @@ function preferredZone(parent){
   const info=node(region,"small","","prefs-status");
   info.setAttribute("role","status");
 }
+// Open before a watch starts, so people see class, days and seat area. Closing it sticks for this visit.
+let setupPrefsOpen=true;
 function phoneSettings(side){
   const prefs=node(side,"div","","phone-prefs");
   if(cloud){
     preferredZone(prefs);
+    const picker=prefs.querySelector(".zone-picker");
+    picker.open=setupPrefsOpen;
+    picker.addEventListener("toggle",()=>{setupPrefsOpen=picker.open});
     node(prefs,"small","Manage this alert in the same browser. You can turn on notifications after you start.");
     return;
   }
@@ -687,7 +692,8 @@ function paintWatch(state){
   nearbyObserver?.disconnect();
   if(cloud)nearbyObserver=new IntersectionObserver(checkVisible,{rootMargin:"150px"});
   const sameWatch=displayKey!=="" && !!document.querySelector(".phone-watch");
-  const zoneOpen=!!main.querySelector(".zone-picker[open]");
+  // Only a redraw of the same watch page keeps it open; the open setup panel does not carry over.
+  const zoneOpen=sameWatch&&!!main.querySelector(".zone-picker[open]");
   const expanded=[...document.querySelectorAll("details[open]")].map(d=>d.dataset.key);
   const scroll=window.scrollY;
   displayKey=change;

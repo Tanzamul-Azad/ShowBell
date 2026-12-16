@@ -248,6 +248,58 @@ class CheckoutTests(unittest.TestCase):
             "c => c.getContext('2d').getImageData(4,4,1,1).data[0] === 0"))
         self.assertEqual(requests, ["connect", "telegram", "connect"])
 
+    def test_settings_open_before_watching_and_closed_after(self):
+        root = EXT.parent
+        watching = {}
+        watch = dict(active=True, film="sample", started=91, count=1, branches=[0], days=[], period="any", classes=[],
+                     zone="middle-center", again=True, shows=[], status="Watching for matching shows.", updated=int(time.time()))
+        def route(r):
+            path = urlsplit(r.request.url).path
+            if path == "/":
+                html = (root/"dashboard.html").read_text(encoding="utf-8")
+                return r.fulfill(content_type="text/html", body=html.replace(
+                    "<head>", '<head><meta name="showbell-cloud" content="1">'))
+            if path.startswith("/assets/") and (root/path.lstrip("/")).is_file():
+                return r.fulfill(path=root/path.lstrip("/"))
+            if path == "/api/films":
+                return r.fulfill(json=dict(cloud=True, hosted=True, locations=["City"],
+                    films=[dict(slug="sample", title="Sample", status="coming-soon")]))
+            if path == "/api/prices":
+                return r.fulfill(json=dict(prices=[dict(branch=0, category="premium", min=40000, max=45000)]))
+            if path == "/api/watch":
+                watching.update(watch)
+                return r.fulfill(json=watch)
+            if path == "/api/status":
+                return r.fulfill(json=watching or dict(active=False))
+            return r.fulfill(json={})
+        ctx = self.context.browser.new_context(service_workers="block")
+        self.addCleanup(ctx.close)
+        ctx.route("**/*", route)
+        page = ctx.new_page()
+        page.set_default_timeout(5000)
+        page.goto("https://offline.test/")
+        picker = page.locator(".zone-picker")
+        def pick_film():
+            page.locator(".film", has_text="Sample").first.click()
+            page.get_by_role("button", name="Watch for shows").wait_for()
+        pick_film()
+        # Before watching, class, days and seat area are on show without a tap.
+        self.assertTrue(picker.evaluate("d => d.open"))
+        page.locator(".class-picker").get_by_role("button", name="Premium ৳400–450").wait_for()
+        # Closing it sticks while the panel is drawn again.
+        picker.locator("summary").click()
+        picker.evaluate("d => d.dataset.drawn = 'before'")
+        page.locator(".film", has_text="Sample").first.click()
+        page.wait_for_function("document.querySelectorAll('.zone-picker').length===1 && !document.querySelector('.zone-picker[data-drawn]')")
+        self.assertFalse(picker.evaluate("d => d.open"))
+        picker.locator("summary").click()
+        self.assertTrue(picker.evaluate("d => d.open"))
+        # The watch page keeps it closed so the status and Auto-book stay in view.
+        page.get_by_role("button", name="Watch for shows").click()
+        page.get_by_text("Watching for matching shows.", exact=True).wait_for()
+        self.assertFalse(page.locator(".zone-picker").evaluate("d => d.open"))
+        self.assertTrue(page.locator(".zone-picker summary").inner_text().startswith("Any class · Middle center"))
+
     def test_web_user_replaces_suggestion_and_approves_exact_seats(self):
         # All hosts are intercepted. Exercise the real ShowBell UI and both content scripts.
         root = EXT.parent
