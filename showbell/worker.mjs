@@ -133,8 +133,8 @@ async function handle(req,env,ctx){
         const slug=url.searchParams.get("film");
         const count=Number(url.searchParams.get("count"));
         if(!Number.isInteger(count)||count<1||count>10||!slug||!/^[\w-]{1,160}$/.test(slug))return fail("Choose a film and 1–10 tickets.");
-        const film=(await movies()).find(f=>f.slug===slug&&f.status==="now-showing");
-        if(!film)return fail("This film is no longer listed under Now Showing.");
+        const film=(await movies()).find(f=>f.slug===slug);
+        if(!film)return fail("This film is no longer listed.");
         try{
           const shows=(await schedule(db,{id:film.id},false)).filter(s=>s.available>=count);
           if(!url.searchParams.has("id"))return json({shows});

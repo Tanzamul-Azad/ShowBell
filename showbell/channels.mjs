@@ -1,4 +1,5 @@
 import {movies,locations} from "./cinema.mjs";
+import {emailTemplate} from "./email.mjs";
 const origin="https://showbell.pages.dev";
 const now=()=>Math.floor(Date.now()/1000);
 const key=()=>crypto.randomUUID().replaceAll("-","");
@@ -84,9 +85,11 @@ async function claim(db,kind,count){
   for(const m of results){
     const {id,destination:to,event}=m;
     let subject="ShowBell test alert",body="Your ShowBell alerts are connected. This is a test.",booking;
+    let details={};
     if(event==="verify"){
       subject="Verify your ShowBell email";
       body="Your ShowBell code is "+m.body+". Enter it within 10 minutes. If you didn't request this, ignore this email.";
+      details={code:m.body};
     }else if(event==="ready"||event==="changed"){
       const plan=await first(db,"SELECT show_id,choice FROM seat_plans WHERE device=? AND started=? AND token=? AND state=? AND expires>?",m.device,m.started,m.body,event,t);
       if(!plan){
@@ -99,9 +102,11 @@ async function claim(db,kind,count){
       body=title+"\n"+(event==="ready"?"Booking page responded at the last check. Recheck "+seats+".":"Availability or price changed. Review nearby seats.")+
         " No seats held.\n"+origin+"/?show="+plan.show_id;
       if(event==="ready")body+="\n"+(booking="https://starcineplex.com/shows/"+plan.show_id+"/seats");
+      details={title,seats,review:origin+"/?show="+plan.show_id};
     }else if(event==="release"||event==="trial"){
       const show=JSON.parse(m.hits||"[]")[0];
-      const title=JSON.parse(m.watch).title.replace(/[\r\n]/g," ").slice(0,100);
+      const watch=JSON.parse(m.watch);
+      const title=watch.title.replace(/[\r\n]/g," ").slice(0,100);
       const trial=event==="trial";
       subject="ShowBell · "+(trial?"TEST · ":"")+title+" tickets";
       body=(trial?"TEST · Live schedule check\n":"")+title+"\n"+(show?show.branch+" · "+show.day+", "+show.label:"A matching show was listed.");
@@ -109,11 +114,15 @@ async function claim(db,kind,count){
         booking="https://starcineplex.com/shows/"+show.id+"/seats";
         body+="\nBook this show on Star Cineplex\n"+booking;
       }
-      body+=trial?"\nYour regular alert is unchanged. No seats held.":"\nAvailability can change. No seats are held.\nReview seats in ShowBell\n"+origin+"/?suggested=1";
+      const review=booking&&watch.film?origin+"/?now=1&film="+encodeURIComponent(watch.film)+
+        "&count="+watch.count+"&branches="+watch.branches.join(",")+"&seat="+show.id:origin+"/?suggested=1";
+      details={title,show,count:watch.count,review};
+      body+=trial?"\nYour regular alert is unchanged. No seats held.":"\nAvailability can change. No seats are held.\nReview seats in ShowBell\n"+review;
     }
     if(event!=="verify")body+=kind==="email"?"\n\nStop these alerts\n"+origin+"/#unsubscribe="+m.optout:"\n\nSend /stop to disconnect.";
+    const htmlBody=kind==="email"?emailTemplate(event,{...details,booking,optout:m.optout}):undefined;
     if(await run(db,"UPDATE channel_messages SET due=?,attempts=attempts+1 WHERE id=? AND due=? AND attempts=?",t+120,id,m.due,m.attempts))
-      jobs.push({id,to,subject,body,event,...(kind==="telegram"&&booking?{booking}:{})});
+      jobs.push({id,to,subject,body,event,htmlBody,...(kind==="telegram"&&booking?{booking}:{})});
   }
   return jobs;
 }

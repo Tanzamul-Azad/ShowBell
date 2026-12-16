@@ -256,6 +256,15 @@ test("browser keeps the matching receipt only after accepting the notification",
 });
 
 import {hash,flushTelegram} from "./channels.mjs";
+import {emailTemplate} from "./email.mjs";
+test("release email escapes cinema fields and limits links to trusted destinations",()=>{
+  const html=emailTemplate("release",{title:'A & B <img src=x>',count:2,
+    show:{branch:"Hall <script>",day:"17 Dec",label:"1:10 PM"},
+    booking:"https://starcineplex.com.fake.example/shows/id/seats",
+    review:"https://showbell.pages.dev.fake.example/"});
+  assert.match(html,/A &amp; B &lt;img/);
+  assert.doesNotMatch(html,/<script|<img|fake\.example|undefined/);
+});
 import {runInNewContext} from "node:vm";
 async function harness(t){
   const {db,D1}=database(t),env={DB:D1,TELEGRAM_BOT_TOKEN:"fake"};
@@ -304,6 +313,8 @@ test("email confirmation, delivery, no duplicate on retry, opt-out and isolation
   assert.equal(job.to,email);
   assert.equal((await mail()).jobs.length,0);
   const code=job.body.match(/\d{6}/)[0];
+  assert.ok(job.htmlBody.includes(code));
+  assert.doesNotMatch(job.htmlBody,/unsubscribe/);
   assert.equal((await visit("channels/verify",{kind,code},{},"3".repeat(64))).status,400);
   assert.equal((await visit("channels/verify",{kind,code:"000000"})).status,400);
   assert.equal((await visit("channels/verify",{kind,code})).status,200);
@@ -316,7 +327,9 @@ test("email confirmation, delivery, no duplicate on retry, opt-out and isolation
   const jobs=(await mail()).jobs;
   assert.equal(jobs.length,1);
   assert.match(jobs[0].body,/Sample/);
-  assert.equal((await visit("channels/unsubscribe",{token:jobs[0].body.split("=")[2]},{},"")).status,200);
+  assert.ok(jobs[0].htmlBody.includes("https://starcineplex.com/shows/"+sample.id+"/seats"));
+  assert.ok(jobs[0].htmlBody.includes("?now=1&amp;film=sample&amp;count=2&amp;branches=0,1&amp;seat="+sample.id));
+  assert.equal((await visit("channels/unsubscribe",{token:jobs[0].body.split("#unsubscribe=")[1]},{},"")).status,200);
   assert.equal((await (await visit("channels")).json()).email.connected,undefined);
 });
 test("Telegram requires authenticated private /start, retries and stops",async t=>{
@@ -350,7 +363,7 @@ test("Telegram requires authenticated private /start, retries and stops",async t
 });
 test("Apps Script names the sender ShowBell, deduplicates lost ACKs and rejects extra recipients",()=>{
   const sent=[],props=new Map([["secret","a".repeat(64)]]),acks=[];
-  const job={id:"123",subject:"ShowBell test alert",body:"Sample",to:"example@example.org"};
+  const job={id:"123",subject:"ShowBell test alert",body:"Sample",htmlBody:"<p>Sample</p>",to:"example@example.org"};
   runInNewContext(readFileSync("ShowBell.gs","utf8")+"\nsendShowBell();sendShowBell()",{
     LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
     MailApp:{getRemainingDailyQuota:()=>100,sendEmail:m=>sent.push(m)},
@@ -364,6 +377,8 @@ test("Apps Script names the sender ShowBell, deduplicates lost ACKs and rejects 
   });
   assert.equal(sent.length,1);
   assert.equal(sent[0].name,"ShowBell");
+  assert.equal(sent[0].htmlBody,job.htmlBody);
+  assert.equal(sent[0].body,job.body);
   assert.deepEqual(acks.map(a=>a.ok),[true,false,true,false]);
 });
 
@@ -488,5 +503,7 @@ test("live trial waits for cron, matches the saved preferences once and preserve
   const {jobs}=await mail.json();
   assert.deepEqual(jobs.map(j=>j.event),["release","trial"]);
   assert.match(jobs[1].subject,/TEST/);
+  assert.match(jobs[1].htmlBody,/This was a test/);
+  assert.doesNotMatch(jobs[1].htmlBody,/starcineplex\.com\/shows/);
   assert.ok(!jobs[1].body.includes("suggested=1"));
 });

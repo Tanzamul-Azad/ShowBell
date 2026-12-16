@@ -671,7 +671,9 @@ async function showCatalogue(){
     films=data.films;
     setLocations(data.locations);
     if(cloud&&browseMode){
-      films=films.filter(f=>f.status==="now-showing");
+      // Advance sales can start while the catalogue still says Coming soon.
+      films=films.filter(f=>f.status==="now-showing"||
+        (startup.has("seat")&&f.slug===startup.get("film")));
       if(!films.length){main.replaceChildren();node(main,"p","No films listed right now.");button(main,"Back to ShowBell",()=>location.assign("/"),"quiet");return}
       tab="now-showing";
       index=Math.max(0,films.findIndex(f=>f.slug===startup.get("film")));

@@ -50,6 +50,17 @@ Each browser keeps its own watch. Use the same browser to change or stop it. Cle
 
 </details>
 
+<details>
+<summary><strong>What will my ticket alert look like?</strong></summary>
+
+The email shows the first matching show. On a phone, tap **Choose seats on Star Cineplex**. On desktop, open **Review seats in ShowBell** in the browser where you installed the extension. Both links open the same show. No seats are held when the email arrives.
+
+The film, times and availability below are an example.
+
+<img src="docs/images/email-preview.png" width="390" alt="Example ShowBell email with a branch, showtime and two ways to open the seat map">
+
+</details>
+
 ## Pick seats for a show
 
 1. In [Now showing](https://showbell.pages.dev/?now=1), choose a film, your branches and ticket count. Tap **View showtimes**.

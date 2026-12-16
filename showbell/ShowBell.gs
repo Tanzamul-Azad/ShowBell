@@ -37,7 +37,7 @@ function sendShowBell() {
           && /^(ShowBell |Verify your ShowBell email)/.test(job.subject)
           && !/[\r\n]/.test(job.subject) && job.body.length<2000) {
         try {
-          MailApp.sendEmail({to:job.to,subject:job.subject,body:job.body,name:"ShowBell"});
+          MailApp.sendEmail({to:job.to,subject:job.subject,body:job.body,htmlBody:job.htmlBody || undefined,name:"ShowBell"});
           ok = true;
           sent.push(job.id);
           props.setProperty("sent",JSON.stringify(sent.slice(-100)));

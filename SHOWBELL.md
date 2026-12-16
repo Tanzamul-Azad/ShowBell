@@ -28,6 +28,8 @@ Open **Email & Telegram** in the browser where the watch is set up. After connec
 
 ### Operator setup
 
+The Worker builds the HTML and plain-text versions of each message. If you already have a sender, update the `MailApp.sendEmail` call to match [ShowBell.gs](showbell/ShowBell.gs) and save the project. Keep the existing trigger and pairing. The sender name is ShowBell and recipients can see the sending Google account.
+
 Apply `channels.sql`, `recovery.sql` and `trial.sql` after the other D1 migrations before deploying the Worker. Use a dedicated Telegram bot. On Windows with Node, Python and Wrangler signed in, run `showbell/Connect Telegram.cmd`. Paste the token from the official BotFather into the local window only. The helper checks the bot and webhook, stores the token as a Worker secret and enables a secret-authenticated webhook. Keep both bot and script owner accounts private.
 
 Copy `showbell/ShowBell.gs` into a **private standalone** Google Apps Script project. Run `setupShowBell` and review the Google permissions. Use `python showbell/pair_mail.py` with the **public fingerprint** printed by that run. This trusts the script to fetch pending email jobs. Never share its script properties or add untrusted editors. No web app deployment is needed. Run `stopShowBell` to stop the trigger and discard the secret. Run setup and pair again to rotate. Replace the production hostname in the scripts if you deploy a different instance.
