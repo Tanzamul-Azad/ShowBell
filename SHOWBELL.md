@@ -54,7 +54,7 @@ Share the [setup guide](https://showbell.pages.dev/?setup=1) with desktop Chrome
 3. Click **Load unpacked** and select the extracted folder containing `manifest.json`.
 4. Return to the guide and click **Check installation**. From an open seat map, use **Refresh & restore seats** instead. Sign in to Cineplex in the same browser profile. Only the official checkout page confirms a hold.
 
-On desktop Chrome, load or reload the unpacked ShowBell extension v1.1.1 from the Windows package and refresh ShowBell. Open **Choose seats**, or **Review seats** in a matching live test. When a current group is available use **Select & continue** and confirm the exact show, seats and subtotal. This can temporarily hold real seats even if opened from a test. The extension checks the visible map again, selects those seats, waits while Cineplex displays the security check, and presses Continue at most once. Only the official checkout page confirms a hold. Sign-in, security checks, availability changes or timeouts can interrupt it. Check the official booking status before another attempt. Payment always stays on the cinema site.
+On desktop Chrome or Edge, load or reload the unpacked ShowBell extension v1.2.0 and refresh ShowBell. Open **Choose seats**, or **Review seats** in a matching live test. Review the optional same-price backup groups and confirm **Select & continue**. This can temporarily hold real seats even if opened from a test. Keep both tabs open. See [checkout alerts and retry limits](README.md#what-happens-after-confirmation). Sign-in and payment always stay on the cinema site. The separate local Windows helper still sends a single selection request.
 
 ## Monitoring and limits
 

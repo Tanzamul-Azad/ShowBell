@@ -17,10 +17,9 @@ writeFileSync("wrangler.jsonc",JSON.stringify({
 mkdirSync("public/assets",{recursive:true});
 // The web edition never needs to connect to the Windows helper.
 const extension=JSON.parse(readFileSync("../Chrome-Extension/manifest.json","utf8"));
-delete extension.host_permissions;
-extension.description="Select seats you confirm in ShowBell and press Continue once on Star Cineplex. Sign-in and payment stay with you.";
+extension.host_permissions=extension.host_permissions.filter(host=>!host.includes("127.0.0.1"));
 const files={"manifest.json":Buffer.from(JSON.stringify(extension,null,2))};
-for(const file of ["planner.js","seats.js","worker.js"])files[file]=readFileSync("../Chrome-Extension/"+file);
+for(const file of ["planner.js","seats.js","worker.js","payment.js","icon-192.png"])files[file]=readFileSync("../Chrome-Extension/"+file);
 writeFileSync("public/assets/ShowBell-Chrome.zip",zipSync(files,{level:9,mtime:new Date(2020,0,1)}));
 for(const name of ["desk.css","desk.js","phone.js","demo.js","desk.webmanifest","sw.js","OFL.txt","Outfit.ttf","icon-192.png","icon-512.png"]){
   const source="../assets/"+name, dest="public/"+(name==="sw.js"?name:"assets/"+name);

@@ -726,7 +726,7 @@ function extensionGuide(parent,inPlanner){
   if(!desktopBrowser){
     node(steps,"p","You can receive alerts on your phone. To set up automatic seat selection, open this page in Chrome or Edge on a computer.");
   }
-  node(steps,"p","Once you confirm your seats, the extension tries to select them on Cineplex and press Continue once. You sign in and pay on Cineplex.");
+  node(steps,"p","Confirm your seats once. ShowBell retries busy pages for up to 10 minutes and alerts you when payment options appear. You sign in and pay on Cineplex.");
   const download=node(steps,"a","Download extension","primary");
   download.href="/assets/ShowBell-Chrome.zip";download.download="ShowBell-Chrome.zip";
   node(steps,"small","Free ZIP for desktop Chrome and Edge");
@@ -764,7 +764,12 @@ function showGuide(){
   const section=node(main,"section","","guide-page");
   node(section,"h1","Extension setup");
   if(document.documentElement.dataset.showbellExtension==="1"){
-    node(section,"p","The ShowBell extension is active in this browser. You’re ready to choose seats.").setAttribute("role","status");
+    const upgraded=!!document.documentElement.dataset.showbellVersion;
+    node(section,"p","The ShowBell extension is active in this browser. "+(upgraded?"You’re ready to choose seats.":"Update to v1.2.0 for retries and payment alerts.")).setAttribute("role","status");
+    if(!upgraded){
+      node(section,"p","Extract the new ZIP over your existing extension folder. Reload ShowBell on your browser’s Extensions page, approve the new permissions and refresh this tab.");
+      const link=node(section,"a","Download update","quiet");link.href="/assets/ShowBell-Chrome.zip";
+    }
     button(section,"Now showing",()=>location.assign("/?now=1"),"primary","chair");
     return;
   }
@@ -802,6 +807,31 @@ if(guideMode){
   if(pairingRequested||saved("entered")||document.querySelector('meta[name="showbell-cloud"]'))showCatalogue();else render({view:"welcome"});
 }
 
+// Prefer the closest intact blocks to the chosen seats. Never cross an aisle,
+// split the party, change the fare or silently substitute a front-row group.
+function backupGroups(map,choice){
+  if(!choice.length||!choice.every(s=>s.category===choice[0].category&&s.price===choice[0].price))return [];
+  const used=new Set(choice.map(s=>s.seatId));
+  const original=map.seats.filter(s=>used.has(s.seatId));
+  const middle=(group,value)=>group.reduce((sum,s)=>sum+value(s),0)/group.length;
+  const row=s=>map.rows.indexOf(s.row),col=s=>s.column;
+  const x=middle(original,col),y=middle(original,row);
+  const options=[],result=[];
+  const seats=map.seats.filter(s=>s.available&&!used.has(s.seatId)&&s.category===choice[0].category&&
+    s.price===choice[0].price&&row(s)>=Math.ceil(map.rows.length/3));
+  for(let i=0;i+choice.length<=seats.length;i++){
+    const group=seats.slice(i,i+choice.length),first=group[0];
+    if(!group.every((s,j)=>s.row===first.row&&s.section===first.section&&s.column===first.column+j))continue;
+    options.push({group,score:Math.abs(middle(group,col)-x)+2*Math.abs(row(first)-y)});
+  }
+  for(const {group} of options.sort((a,b)=>a.score-b.score)){
+    if(group.some(s=>used.has(s.seatId)))continue;
+    result.push(group);
+    group.forEach(s=>used.add(s.seatId));
+    if(result.length===3)break;
+  }
+  return result;
+}
 function seatPlanner(show,state){
   if(document.querySelector("dialog[open]"))return;
   const movie=state.sample?.movie||films.find(f=>f.slug===state.film);
@@ -827,7 +857,7 @@ function seatPlanner(show,state){
   let choice=state.sample?[]:plan?.choice||saved(localKey)||[];
   if(choice.length>state.count)choice=[];
   let map,live=false,attempt=0,timer,busy=false,zoom=window.matchMedia("(max-width: 600px)").matches,submitting=false;
-  let handoff=false,notice="",nextRefresh=0;
+  let handoff=false,notice="",nextRefresh=0,allowBackups=true;
   const pending=()=>plan&&["checking","retry"].includes(plan.state);
   const same=(s,c)=>s.seatId===c.seatId&&s.price===c.price&&s.category===c.category;
   const picked=s=>choice.some(c=>same(s,c));
@@ -977,6 +1007,15 @@ function seatPlanner(show,state){
     const connected=document.documentElement.dataset.showbellExtension==="1";
     const autoReady=connected&&movie&&live&&map?.open&&valid()&&!changed&&Date.now()-map.checkedAt<60000;
     if(autoReady&&!busy){
+      const upgraded=!!document.documentElement.dataset.showbellVersion;
+      const pack=c=>({code:c.seatId,category:c.category,price:c.price/100});
+      const backups=upgraded?backupGroups(map,choice).map(group=>group.map(pack)):[];
+      if(backups.length){
+        const label=node(actions,"label","","backup-choice");
+        const opt=node(label,"input","","allow-backups");opt.type="checkbox";opt.checked=allowBackups;
+        opt.onchange=()=>{allowBackups=opt.checked};
+        node(label,"span","Allow same-price backups if unavailable · "+backups.map(g=>g.map(s=>s.code).join(", ")).join(" or "));
+      }
       const auto=button(actions,"Select & continue",()=>{
         if(!auto.disabled){
           if(Date.now()>=map.checkedAt+60000)loadMap();
@@ -996,8 +1035,8 @@ function seatPlanner(show,state){
       },"primary");
       auto.dataset.showbellPlan=JSON.stringify({title:movie.title,path:new URL(show.link).pathname,
         branch:show.branch,day:show.day,time:show.label.match(/^\d+:\d+ [AP]M/)?.[0],expires:map.checkedAt+60000,
-        seats:choice.map(c=>({code:c.seatId,category:c.category,price:c.price/100}))});
-      note.textContent="Review the subtotal before continuing. Cineplex may temporarily hold these seats. Payment is manual.";
+        seats:choice.map(pack),backups});
+      note.textContent=upgraded?"Keep both tabs open. Busy pages retry for up to 10 minutes. Wait for Payment ready, then pay on Cineplex.":"Update the extension for automatic retries and payment alerts. Payment is manual.";
     }else if(!connected&&live&&map?.open){
       if(supportsSetup){
         note.textContent="Auto-select needs the ShowBell extension for "+desktopBrowser+". No seats held.";

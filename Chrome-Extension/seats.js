@@ -9,7 +9,19 @@
   const cells=()=>[...document.querySelectorAll('[role=grid] button[role=gridcell][data-seat-id]')].filter(visible);
   const selected=()=>cells().filter(e=>e.getAttribute("aria-selected")==="true"||e.dataset.seatState==="selected").map(e=>e.dataset.seatId);
   const same=(a,b)=>a.length===b.length && a.every(code=>b.includes(code));
-  let cancelled=false;
+  let cancelled=false,activePlan;
+  const send=(type,data={})=>chrome.runtime.sendMessage({type,token:activePlan.token,...data});
+  function stop(reason){
+    cancelled=true;notice.remove();
+    if(activePlan?.fromWeb)send("stop",{reason}).catch(()=>{});
+  }
+  chrome.runtime.onMessage.addListener(msg=>{
+    if(msg.type==="stop"&&msg.token===activePlan?.token){cancelled=true;notice.remove()}
+    if(msg.type==="waiting"&&location.hash==="#"+msg.token&&!cancelled){
+      activePlan??={token:msg.token,fromWeb:true};
+      show(msg.text,true);
+    }
+  });
   const notice=document.createElement("div");
   notice.setAttribute("role","status");
   notice.style.cssText="position:fixed;top:8px;right:8px;max-width:min(420px,95vw);background:white;color:#231f20;border:2px solid #7f3e98;padding:14px;z-index:2147483647;font:16px/1.4 system-ui";
@@ -19,7 +31,7 @@
     const button=document.createElement("button");
     button.textContent=active?"Stop":"Close";
     button.style.cssText="background:#7f3e98;color:white;padding:4px 10px;cursor:pointer";
-    button.onclick=()=>{cancelled=true;notice.remove()};
+    button.onclick=()=>active?stop("Automatic checks stopped."):notice.remove();
     notice.append(button);document.body.append(notice);
   }
   function check(ok,reason){
@@ -27,11 +39,12 @@
   }
   async function apply(plan){
     if(!plan)return;
-    const seats=plan.seats;
+    activePlan=plan;
+    let seats=plan.seats;
     check(plan.path===initial && Array.isArray(seats) && seats.length>=1 && seats.length<=10 &&
       new Set(seats.map(s=>s.code)).size===seats.length,"Invalid group.");
     const total=seats.reduce((n,s)=>n+s.price,0);
-    const expires=Math.min(plan.expires,Date.now()+65000);
+    const expires=plan.fromWeb?plan.expires:Math.min(plan.expires,Date.now()+65000);
     function guard(){
       check(!cancelled && Date.now()<expires && location.pathname===initial,"Approval expired or the page changed.");
       check(![...document.querySelectorAll('dialog[open], [role=dialog], input[type=password]')].some(visible),
@@ -76,13 +89,36 @@
       const t=label(amount).match(/^Total:\s*৳\s*([\d,]+)$/);
       if(m && t && Number(m[1])===seats.length && money(m[2])===total && money(t[1])===total)return buttons[0];
     }
-    await until(()=>document.body && cells().length,"Seat map unavailable.",30000);
+    const serverBusy=()=>/^(?:(?:502|503|504)\s*[:-]?\s*)?(?:bad gateway|service (?:temporarily )?unavailable|gateway time-?out|server (?:is )?busy)[.!]?$/i.test(
+      document.querySelector("h1")?.innerText.trim()||document.body?.innerText.trim()||"");
+    async function retry(type){
+      const result=await send(type);
+      if(result?.text&&!cancelled)show(result.text,true);
+      else if(!cancelled)show("Automatic checks ended. Review Cineplex before trying again.");
+    }
     document.addEventListener("click",event=>{
-      if(event.isTrusted&&/^Proceed to checkout with /.test(label(event.target.closest("button")))){
-        cancelled=true;notice.remove();
+      const clicked=event.target.closest("button");
+      if(event.isTrusted&&(clicked?.hasAttribute("data-seat-id")||/^Proceed to checkout with /.test(label(clicked)))){
+        stop("You took over the seat map. Automatic selection stopped.");
       }
     },true);
-    show("Checking "+seats.map(s=>s.code).join(", ")+" before checkout.",true);
+    await until(()=>document.body&&(cells().length||(plan.fromWeb&&serverBusy())),"Seat map unavailable.",30000);
+    if(!cells().length&&serverBusy()&&!waitingForSite())return retry("retry");
+    verify();
+    // A missing or incomplete grid isn't proof that a seat was sold.
+    const sold=s=>{
+      const matches=cells().filter(e=>e.dataset.seatId===s.code);
+      return matches.length===1&&(/^(?:sold|held|reserved|booked|unavailable|occupied)$/i.test(matches[0].dataset.seatState)||
+        /\b(?:sold|held|reserved|booked|unavailable|occupied)\b/i.test(label(matches[0])));
+    };
+    if(plan.fromWeb&&seats.some(sold)){
+      const backup=plan.backups.find(group=>group.every(s=>{
+        try{return !!available(s)}catch{return false}
+      }));
+      check(backup,"Your seats are unavailable. No approved alternative is available.");
+      seats=backup;
+    }
+    show((seats===plan.seats?"Checking ":"Using approved backup ")+seats.map(s=>s.code).join(", ")+" before checkout.",true);
     await delay(450);
     const chosen=[];
     for(let i=0;i<seats.length;i++){
@@ -115,8 +151,33 @@
     check(same(selected(),chosen),"Seat selection changed.");
     const next=checkoutButton();
     check(next&&!waitingForSite(),"Checkout changed.");
+    const rejected=()=>[...document.querySelectorAll('[role=alert]')].filter(visible).find(el=>
+      /^(?:No seats were held|No hold was created|Your seats could not be held)\. (?:Please )?try again(?: later)?\.?$/i.test(el.innerText.trim()));
+    if(plan.fromWeb){
+      check(!rejected(),"Existing hold error. Review Cineplex.");
+      check(await send("submit",{chosen:chosen.join(", ")}),"Another checkout may already exist.");
+      verify();
+      check(same(selected(),chosen)&&next===checkoutButton()&&!waitingForSite()&&!rejected(),"Checkout changed.");
+    }
     show("Continue requested once. Waiting for Cineplex…");
     next.click();
+    if(plan.fromWeb){
+      let paid=false;
+      watchShowBellPayment().then(ready=>{
+        if(ready){paid=true;show("Payment ready. Review the total and pay on Cineplex.")}
+      }).catch(()=>{});
+      const end=Date.now()+45000;
+      while(!cancelled&&!paid&&Date.now()<end){
+        await delay(400);
+        if(paid||cancelled)return;
+        if(location.pathname===initial&&cells().length&&rejected()&&!waitingForSite()){
+          verify();
+          return retry("rejected");
+        }
+      }
+      if(!cancelled&&!paid)show("Checkout status unknown. Check My tickets. Do not submit twice.");
+      return;
+    }
     for(let n=0;n<40&&!cancelled;n++){
       await delay(250);
       if(location.pathname!==initial||!cells().length){
@@ -126,6 +187,9 @@
     if(!cancelled)show("Still on the seat map. Check the cinema’s message and booking status before continuing manually.");
   }
   chrome.runtime.sendMessage("claim").then(apply).catch(err=>{
-    if(!cancelled)show("Stopped. "+err.message+" Check the page before trying again.");
+    if(!cancelled){
+      stop(err.message);
+      show("Stopped. "+err.message+" Check the page before trying again.");
+    }
   });
 })();

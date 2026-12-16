@@ -74,12 +74,26 @@ In this example, choosing Regular saves ৳100 for two tickets, but the suggeste
 | Your device | How to continue |
 | --- | --- |
 | Phone or browser without the extension | Tap **Choose manually on Cineplex**. Select the seats again on the official cinema map. |
-| Desktop Chrome or Edge with the extension | Click **Select & continue**. Confirm the exact show, seats and subtotal. The extension checks the map again, selects the approved seats and presses **Continue** once if the details match. |
+| Desktop Chrome or Edge with the extension | Review the backup groups, click **Select & continue** and confirm the show, seats and subtotal once. Leave ShowBell and Cineplex open. |
 
 > [!IMPORTANT]
 > Picking seats in ShowBell does not reserve them. Confirming a selection on a live show can place a temporary hold at Cineplex. Only Cineplex can confirm the hold. Complete sign-in, any security checks and payment yourself on the official site.
 
+### What happens after confirmation?
+
+With extension **v1.2.0** on the hosted app, uncheck **Allow same-price backups** if you only want your first choice. Otherwise the confirmation lists up to three nearby groups. Each keeps your party together at the approved price and in the same class. ShowBell can use a listed backup if a selected seat becomes unavailable.
+
+| Message | What to do |
+| --- | --- |
+| **Cineplex busy** | Keep both tabs open. ShowBell retries temporary loading errors up to 10 times within 10 minutes. Use **Stop retries** in ShowBell to cancel a pending retry. |
+| **Payment ready** | Click the desktop notification or **Open Cineplex** in ShowBell. Review the actual seats, fees and hold timer before paying. ShowBell also tries to play a chime. |
+| **Checkout status unknown** | Check the official page and **My tickets** before trying again. A timeout can happen after a successful hold. ShowBell stops instead of resubmitting an uncertain request. |
+
+After **Continue**, automatic resubmission requires an explicit, recognized Cineplex message that no hold was created and retrying is allowed. A local lock blocks another automated submission for that show for 30 minutes after an unconfirmed or successful attempt. It cannot prevent manual bookings or submissions from other profiles or devices.
+
 ### Install auto-select on desktop
+
+**Upgrading from 1.1.1?** Extract the new ZIP over the existing extension folder, click the reload arrow on its Extensions card, approve the updated permissions and refresh ShowBell. Keep just one copy enabled. The extension uses notifications for checkout updates and watches for failed seat-page loads on Star Cineplex.
 
 1. [Download ShowBell-Chrome.zip](https://github.com/Tanzamul-Azad/ShowBell/releases/latest/download/ShowBell-Chrome.zip) and extract it into a folder you will keep. On Windows, right-click the ZIP and choose **Extract All**.
 2. Enter `chrome://extensions` in Chrome or `edge://extensions` in Edge. Turn on **Developer mode**.

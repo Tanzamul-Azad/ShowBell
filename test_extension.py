@@ -362,10 +362,121 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(target.locator("[aria-selected=true]").all_inner_texts(),["D03","D04"])
         self.assertEqual(target.evaluate("calls"),{"checkout":1,"pay":0})
 
+    def open_retry_case(self, num, responses, backup=False):
+        path = f"/shows/00000000-0000-0000-0000-{num:012}/seats"
+        loads = []
+        def route(r):
+            url = urlsplit(r.request.url)
+            if url.hostname == "showbell.pages.dev":
+                return r.fulfill(content_type="text/html", body="""<dialog open>
+                    <input class="allow-backups" type=checkbox checked>
+                    <button>Approve</button></dialog>""")
+            if url.path == "/checkout":
+                return r.fulfill(content_type="text/html", body="""<h1>Payment method</h1>
+                    <button onclick="window.paid=true">Pay now</button>""")
+            if url.hostname != "starcineplex.com" or url.path != path:
+                return r.abort()
+            status, html = responses[min(len(loads), len(responses)-1)]
+            loads.append(status)
+            return r.fulfill(status=status, content_type="text/html; charset=utf-8", body=html)
+        self.context.route("**/*", route)
+        self.addCleanup(self.context.unroute, "**/*", route)
+        page = self.context.new_page()
+        self.addCleanup(page.close)
+        page.set_default_timeout(12000)
+        page.goto("https://showbell.pages.dev/")
+        page.wait_for_selector("html[data-showbell-version]")
+        def group(*codes):
+            return [dict(code=code, category="premium", price=400) for code in codes]
+        plan = dict(title="Sample", time="1:15 PM", day="17 Dec", branch="Bashundhara City Shopping Mall",
+                    path=path, expires=int(time.time()*1000)+45000, seats=group("D01","D02"),
+                    backups=[group("D03","D04")] if backup else [])
+        page.locator("button").evaluate("(b,p)=>b.dataset.showbellPlan=JSON.stringify(p)", plan)
+        page.on("dialog", lambda d: d.accept())
+        with self.context.expect_page(timeout=5000) as new:
+            page.locator("button").click()
+        target = new.value
+        self.addCleanup(target.close)
+        target.set_default_timeout(12000)
+        return page, target, loads
+
+    def test_busy_get_recovers_and_notifies_payment(self):
+        paid = FIXTURE.replace("()=>calls.checkout++", "()=>{calls.checkout++;location.assign('/checkout')}")
+        page, target, loads = self.open_retry_case(10, [(503,"<h1>Service unavailable</h1>"), (200,paid)])
+        page.get_by_text("Payment ready for Sample",exact=False).wait_for()
+        self.assertEqual(loads, [503,200])
+        self.assertEqual(target.url, "https://starcineplex.com/checkout")
+        self.assertFalse(target.evaluate("!!window.paid"))
+
+    def test_only_explicit_no_hold_allows_new_attempt(self):
+        failed = FIXTURE.replace("()=>calls.checkout++", """()=>{
+            calls.checkout++;
+            document.body.insertAdjacentHTML("beforeend",'<p role=alert>No seats were held. Please try again.</p>');
+        }""")
+        page, target, loads = self.open_retry_case(11, [(200,failed),(200,FIXTURE)])
+        page.get_by_text("Retrying in",exact=False).wait_for()
+        self.assertEqual(target.evaluate("calls"), {"checkout":1,"pay":0})
+        target.wait_for_url("https://starcineplex.com/**")
+        page.get_by_text("Checking checkout",exact=False).wait_for()
+        target.wait_for_function("window.calls?.checkout===1")
+        self.assertEqual(loads,[200,200])
+        self.assertEqual(target.evaluate("calls"), {"checkout":1,"pay":0})
+
+    def test_ambiguous_checkout_no_retry_or_duplicate_tab(self):
+        page, target, loads = self.open_retry_case(12, [(200,FIXTURE+"<p>Server busy</p>")])
+        target.wait_for_function("window.calls?.checkout===1")
+        target.evaluate("document.body.insertAdjacentHTML('beforeend','<p role=alert>Gateway timeout</p>')")
+        page.locator("button[data-showbell-plan]").evaluate("b=>{b.disabled=false;b.textContent='Approve'}")
+        count=len(self.context.pages)
+        page.locator("button[data-showbell-plan]").click()
+        target.wait_for_timeout(5500)
+        self.assertEqual(len(self.context.pages),count)
+        self.assertEqual(loads,[200])
+        self.assertEqual(target.evaluate("calls"), {"checkout":1,"pay":0})
+        self.assertNotIn("Payment ready",page.title())
+
+    def test_backup_requires_unavailable_primary_and_matching_price(self):
+        extra = MAP.split('<div role="grid">')[1].split('</div>')[0].replace("D01","D03").replace("D02","D04")
+        sold = FIXTURE.replace('data-seat-state="available"', 'data-seat-state="sold"',1)
+        sold = sold.replace('<div role="grid">','<div role="grid">'+extra)
+        page, target, loads = self.open_retry_case(13, [(200,sold)], True)
+        target.wait_for_function("window.calls?.checkout===1")
+        self.assertEqual(target.locator('[aria-selected=true]').all_inner_texts(),["D03","D04"])
+        self.assertEqual(target.evaluate("calls"),{"checkout":1,"pay":0})
+        page, target, loads = self.open_retry_case(14, [(200,sold.replace("৳400","৳500"))], True)
+        page.get_by_text("No approved alternative",exact=False).wait_for()
+        self.assertEqual(target.evaluate("calls"),{"checkout":0,"pay":0})
+
+    def test_cancel_retries_does_not_open_another_map(self):
+        page, target, loads = self.open_retry_case(15, [(200,"<h1>Service unavailable</h1>"),(200,FIXTURE)])
+        page.get_by_role("button",name="Stop retries").click()
+        page.get_by_text("Stopped by you",exact=False).wait_for()
+        target.wait_for_timeout(5300)
+        self.assertEqual(loads,[200])
+
+    def test_same_tab_payment_heading_and_manual_payment_only(self):
+        spa = FIXTURE.replace("()=>calls.checkout++", """()=>{
+            calls.checkout++;
+            history.pushState(null,'','/checkout');
+            document.querySelector('[role=grid]').remove();
+            document.body.insertAdjacentHTML("afterbegin","<h2>Select payment method</h2>");
+        }""")
+        page, target, loads = self.open_retry_case(16, [(200, spa)])
+        page.get_by_text("Payment ready for Sample",exact=False).wait_for()
+        self.assertEqual(target.evaluate("calls"), {"checkout":1,"pay":0})
+        self.assertIn("Payment ready", target.title())
+        self.assertIn("Payment ready", page.title())
+
+    def test_busy_page_stop_on_verification_or_changed_price(self):
+        page,target,loads=self.open_retry_case(17,[(200,FIXTURE.replace("৳400","৳500"))],True)
+        page.get_by_text("price or category changed",exact=False).wait_for()
+        self.assertEqual(target.evaluate("calls"),{"checkout":0,"pay":0})
+        self.assertEqual(loads,[200])
+
     def test_web_plan_exact_group_once_offline(self):
         page = self.context.new_page()
         self.addCleanup(page.close)
-        path = "/shows/00000000-0000-0000-0000-000000000001/seats"
+        path = "/shows/00000000-0000-0000-0000-000000000002/seats"
         self.context.route("https://starcineplex.com/**", lambda r: r.fulfill(
             content_type="text/html; charset=utf-8",body=FIXTURE))
         self.addCleanup(self.context.unroute, "https://starcineplex.com/**")
