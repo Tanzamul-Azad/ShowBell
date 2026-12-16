@@ -423,6 +423,10 @@ aside .primary{width:100%;min-height:48px}
 .channels .channel-message{padding:12px 22px;border-top:1px solid var(--line);font-size:15px}
 .channels .channel-message:empty{display:none}
 .channels a{margin-right:16px}
+.channels a.primary{margin-right:0;text-decoration:none}
+.channels .telegram-qr{float:right;width:144px;height:144px;margin:0 -8px 6px 8px;image-rendering:pixelated}
+.channels section:has(.telegram-qr){display:flow-root}
+.channels .telegram-qr~p::before{content:"Scan with your phone or use the link below. "}
 .channels .live-trial select{display:block;background:white;border:1px solid var(--line);padding:10px;width:100%;margin-bottom:12px;text-overflow:ellipsis}
 .channels .live-trial .primary{width:100%}
 .channels .live-trial summary{cursor:pointer;color:var(--plum);font-size:15px;font-weight:500}

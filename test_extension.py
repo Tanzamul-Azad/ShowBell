@@ -151,21 +151,33 @@ class CheckoutTests(unittest.TestCase):
     def test_first_visit_email_and_extension_setup(self):
         root = EXT.parent
         mail = {"ready": True}
+        telegram = {"ready": True}
+        link = "https://t.me/ExampleBot?start=" + "a"*32
+        requests = []
         def route(r):
             path = urlsplit(r.request.url).path
             if path == "/":
                 html = (root/"dashboard.html").read_text(encoding="utf-8")
                 return r.fulfill(content_type="text/html", body=html.replace(
                     "<head>", '<head><meta name="showbell-cloud" content="1">'))
+            if path == "/assets/qr.js":
+                return r.fulfill(content_type="text/javascript", path=root/"showbell/node_modules/uqr/dist/index.mjs")
             if path.startswith("/assets/"):
                 return r.fulfill(path=root/path.lstrip("/"))
             if path == "/api/films":
                 return r.fulfill(json=dict(cloud=True, hosted=True, locations=["City"],
                     films=[dict(slug="sample", title="Sample", status="coming-soon")]))
             if path == "/api/channels":
-                return r.fulfill(json=dict(email=mail, telegram={"ready": True}))
+                return r.fulfill(json=dict(email=mail, telegram=telegram))
             if path == "/api/channels/connect":
+                if r.request.post_data_json["kind"] == "telegram":
+                    requests.append("connect")
+                    telegram.update(pending=True, link=link)
+                    return r.fulfill(json=dict(link=link))
                 mail.update(pending=True, address="test@example.org")
+            if path == "/api/channels/test":
+                requests.append(r.request.post_data_json["kind"])
+                telegram.update(last=dict(event="test", result="sent"))
             if path == "/api/channels/verify":
                 mail.update(pending=False, connected=True)
             return r.fulfill(json={})
@@ -191,6 +203,26 @@ class CheckoutTests(unittest.TestCase):
         mobile.reload()
         mobile.locator(".film").first.wait_for()
         self.assertFalse(mobile.locator(".first-steps").count())
+        mobile.goto("https://offline.test/?telegram=1")
+        mobile.get_by_role("dialog").get_by_text("Connect Telegram", exact=True).click()
+        launch = mobile.get_by_role("link", name="Open Telegram")
+        self.assertEqual(launch.get_attribute("href"), link)
+        self.assertEqual(launch.get_attribute("target"), "_blank")
+        self.assertFalse(mobile.locator(".telegram-qr").count())
+        mobile.reload()
+        mobile.get_by_role("button", name="Email & Telegram").click()
+        launch.wait_for()
+        self.assertEqual(requests, ["connect"])
+        telegram.clear()
+        telegram.update(ready=True, connected=True)
+        mobile.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        mobile.get_by_text("Private chat · Connected", exact=True).wait_for()
+        mobile.get_by_role("button", name="Send test").click()
+        mobile.get_by_text("Test · Accepted by Telegram", exact=True).wait_for()
+        self.assertEqual(requests, ["connect", "telegram"])
+        mobile.close()
+        telegram.clear()
+        telegram.update(ready=True)
         page = open_page()
         setup = page.get_by_role("link", name="Set up extension")
         self.assertEqual(setup.get_attribute("href"), "/?setup=1")
@@ -202,10 +234,16 @@ class CheckoutTests(unittest.TestCase):
         page.get_by_text("Email connected.", exact=True).wait_for()
         page.get_by_role("button", name="Close", exact=True).click()
         self.assertTrue(setup.is_visible())
-        self.assertFalse(page.locator(".first-steps button.setup-action").count())
+        self.assertFalse(page.get_by_text("Connect email", exact=True).count())
         page.goto("https://offline.test/?email=1")
         page.get_by_role("button", name="Send test", exact=True).wait_for()
         self.assertEqual(page.url, "https://offline.test/")
+        page.get_by_role("button", name="Close", exact=True).click()
+        page.locator(".first-steps").get_by_text("Connect Telegram", exact=True).click()
+        page.locator(".telegram-qr").wait_for()
+        self.assertTrue(page.locator(".telegram-qr").evaluate(
+            "c => c.getContext('2d').getImageData(4,4,1,1).data[0] === 0"))
+        self.assertEqual(requests, ["connect", "telegram", "connect"])
 
     def test_web_user_replaces_suggestion_and_approves_exact_seats(self):
         # All hosts are intercepted. Exercise the real ShowBell UI and both content scripts.

@@ -15,6 +15,8 @@ writeFileSync("wrangler.jsonc",JSON.stringify({
   observability:{enabled:false}
 },null,2));
 mkdirSync("public/assets",{recursive:true});
+const qrLicense=readFileSync("node_modules/uqr/LICENSE","utf8");
+writeFileSync("public/assets/qr.js","/*!\n"+qrLicense+"\n*/\n"+readFileSync("node_modules/uqr/dist/index.mjs","utf8"));
 // The web edition never needs to connect to the Windows helper.
 const extension=JSON.parse(readFileSync("../Chrome-Extension/manifest.json","utf8"));
 extension.host_permissions=extension.host_permissions.filter(host=>!host.includes("127.0.0.1"));

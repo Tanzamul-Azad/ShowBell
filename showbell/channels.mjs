@@ -20,6 +20,10 @@ async function limit(db,name,n,seconds){
 }
 const mailOnline=db=>first(db,"SELECT remaining FROM mail_service WHERE id=1 AND heartbeat>?",now()-240);
 const getChannel=(db,device,kind)=>first(db,"SELECT * FROM channels WHERE device=? AND kind=? AND expires>?",device,kind,now());
+// Rebuild a pending link only for its own browser. D1 holds the random nonce
+// and challenge digest, never the usable start code.
+const startCode=async(env,nonce)=>(await hash("showbell-pair:"+env.TELEGRAM_BOT_TOKEN+":"+nonce)).slice(0,32);
+const botLink=(username,code)=>"https://t.me/"+username+"?start="+code;
 async function startTrial(env,device,film){
   const db=env.DB,t=now(),id="trial:"+device;
   const last=await first(db,"SELECT started FROM alerts WHERE device=?",id);
@@ -54,6 +58,10 @@ async function status(env,device){
       ...(kind==="email"&&!c.confirmed?{resendAt:c.requested+60,expiresAt:c.deadline}:{}),
       address:kind==="email"?c.destination[0]+"•••@"+c.destination.split("@")[1]:undefined,
       last:m?{event:m.event,result:m.result||(m.expires<=now()?"expired":"queued")}:undefined});
+    if(kind==="telegram"&&result.telegram.ready&&result.telegram.pending&&!c.confirmed&&/^@\w{5,32}$/.test(c.destination)){
+      const code=await startCode(env,c.optout);
+      if(await hash(code)===c.challenge)result.telegram.link=botLink(c.destination.slice(1),code);
+    }
   }
   const trial=await first(db,"SELECT * FROM alerts WHERE device=?","trial:"+device);
   if(trial){
@@ -166,7 +174,12 @@ async function hook(req,env){
     return answer("Disconnected from ShowBell.");
   }
   const code=m.text?.match(/^\/start ([a-f0-9]{32})$/)?.[1];
-  if(!code)return m.text==="/start"?answer("Open ShowBell → Email & Telegram → Connect Telegram, then tap Start."):reply();
+  if(!code){
+    if(m.text!=="/start")return reply();
+    const linked=await first(db,"SELECT 1 FROM channels WHERE kind='telegram' AND destination=? AND confirmed IS NOT NULL AND expires>?",id,now());
+    if(linked)return answer("ShowBell is connected. Watch a film in your linked browser to receive ticket alerts here. Send /stop to disconnect.");
+    return answer("In the browser where you watch films, open "+origin+"/?telegram=1 and choose Connect Telegram. Open the private link and tap Start.");
+  }
   const ok=await run(db,"UPDATE channels SET destination=?,confirmed=?,challenge=NULL,deadline=NULL,expires=? WHERE kind='telegram' AND challenge=? AND deadline>? AND confirmed IS NULL",id,now(),now()+lifetime,await hash(code),now());
   return answer(ok?"ShowBell connected. Your ticket alerts will arrive here. Send /stop to disconnect.":"Link expired or used. Connect again from ShowBell.");
 }
@@ -234,8 +247,9 @@ export async function channels(req,env,ctx,device,path){
   }else{
     const me=await telegram(env,"getMe",{});
     if(!/^\w{5,32}$/.test(me?.username||""))return fail("Telegram is unavailable.",503);
-    code=key();challenge=await hash(code);
-    link="https://t.me/"+me.username+"?start="+code;
+    destination="@"+me.username; // Replaced by the private chat ID only on /start.
+    code=await startCode(env,optout);challenge=await hash(code);
+    link=botLink(me.username,code);
   }
   await run(db,"DELETE FROM channels WHERE device=? AND kind=? AND (confirmed IS NULL OR expires<=?)",device,kind,t);
   if(!await run(db,"INSERT OR IGNORE INTO channels(device,kind,destination,challenge,deadline,requested,expires,optout) VALUES(?,?,?,?,?,?,?,?)",device,kind,destination,challenge,t+600,t,t+600,optout))return fail("Refresh your settings.");

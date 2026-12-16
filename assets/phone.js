@@ -332,12 +332,13 @@ function openOfficial(url){
   if(!url.startsWith(cineplex+"/"))return;
   window.open(url,"_blank","noopener,noreferrer");
 }
-function showFirstSteps(email={}){
+function showFirstSteps({email={},telegram={}}={}){
   main.querySelector(".first-steps")?.remove();
   const title=main.querySelector(".headline");
   if(!title||saved("setupHidden")||saved("settings")||startup.has("trial")||startup.has("seat"))return;
   const extension=desktopBrowser&&document.documentElement.dataset.showbellExtension!=="1";
-  if(email.connected&&!extension)return;
+  const offerTelegram=!telegram.connected&&telegram.ready!==false;
+  if(email.connected&&!extension&&!offerTelegram)return;
   const row=node(main,"section","","first-steps");
   row.setAttribute("aria-label","Get started with ShowBell");
   title.before(row);
@@ -345,6 +346,11 @@ function showFirstSteps(email={}){
     const connect=button(row,"",()=>alertMethods("",true),"setup-action","mail");
     node(connect,"strong",email.pending?"Verify email":"Connect email");
     node(connect,"span",email.pending?"Enter your 6-digit code.":"Get notified when tickets go on sale.");
+  }
+  if(offerTelegram){
+    const connect=button(row,"",()=>alertMethods("",false,"connect"),"setup-action","telegram");
+    node(connect,"strong",telegram.pending?"Finish Telegram setup":"Connect Telegram");
+    node(connect,"span","Get alerts in a private chat.");
   }
   if(extension){
     const guide=node(row,"a","","setup-action");
@@ -363,11 +369,11 @@ function phoneHome(){
   render({view:"home",films});
   const signin=account.querySelector("button");
   if(cloud){
-    if(!saved("settings")&&!saved("setupHidden")&&!startup.has("trial")&&!startup.has("seat")&&!startup.has("email")){
+    if(!saved("settings")&&!saved("setupHidden")&&!startup.has("trial")&&!startup.has("seat")&&!startup.has("email")&&!startup.has("telegram")){
       const title=main.querySelector(".headline");
       showFirstSteps();
-      api("channels").catch(()=>({})).then(({email})=>{
-        if(title.isConnected&&(email?.pending||email?.connected)&&!document.querySelector(".channels[open]"))showFirstSteps(email);
+      api("channels").catch(()=>({})).then(data=>{
+        if(title.isConnected&&data.email&&!document.querySelector(".channels[open]"))showFirstSteps(data);
       });
     }
     if(browseMode){
@@ -697,6 +703,10 @@ async function showCatalogue(){
       history.replaceState(null,"","/");
       remember("entered",true);
       await phoneDialog();
+    }else if(cloud&&startup.get("telegram")==="1"){
+      startup.delete("telegram");
+      history.replaceState(null,"","/");
+      alertMethods("",false,"view");
     }else if(cloud&&startup.get("email")==="1"){
       startup.delete("email");
       history.replaceState(null,"","/");
@@ -1133,7 +1143,24 @@ function seatPlanner(show,state){
   };
 }
 
-function alertMethods(token="",focusEmail=false){
+async function telegramQR(area,link){
+  if(!matchMedia("(min-width: 720px)").matches)return;
+  try{
+    const {encode}=await import("/assets/qr.js");
+    if(!area.isConnected||area.querySelector("a")?.href!==link)return;
+    const {size,data}=encode(link,{border:4});
+    const image=node(area,"canvas","","telegram-qr");
+    image.setAttribute("role","img");
+    image.setAttribute("aria-label","Scan with your phone to open the private Telegram link");
+    image.width=image.height=size;
+    const ctx=image.getContext("2d");
+    ctx.fillStyle="#fff";ctx.fillRect(0,0,size,size);
+    ctx.fillStyle="#000";
+    data.forEach((row,y)=>row.forEach((black,x)=>{if(black)ctx.fillRect(x,y,1,1)}));
+    area.prepend(image);
+  }catch{} // The private link also works without the optional QR code.
+}
+function alertMethods(token="",focusEmail=false,telegramMode=""){
   const dialog=node(document.body,"dialog","","notices channels");
   dialog.setAttribute("aria-label","Email & Telegram");
   const bar=node(dialog,"div","","branch-header");
@@ -1142,8 +1169,12 @@ function alertMethods(token="",focusEmail=false){
   const body=node(dialog,"div","","notice-body");
   const status=node(dialog,"p","Loading…","channel-message");
   status.setAttribute("role","status");
-  let busy=false,timer,countdown,link="";
-  dialog.onclose=()=>{clearTimeout(timer);clearInterval(countdown);dialog.remove()};
+  let busy=false,timer,countdown,waiting=false,refreshing=false,testingTelegram=false;
+  dialog.onclose=()=>{
+    clearTimeout(timer);clearInterval(countdown);
+    document.removeEventListener("visibilitychange",resume);
+    dialog.remove();
+  };
   dialog.showModal();
   function action(parent,label,task,cls="primary"){
     return button(parent,label,async e=>{
@@ -1165,14 +1196,31 @@ function alertMethods(token="",focusEmail=false){
     return;
   }
   const emailBlock=node(body,"section"),telegramBlock=node(body,"section"),trialBlock=node(body,"section");
+  if(telegramMode)body.prepend(telegramBlock);
+  document.addEventListener("visibilitychange",resume);
+  function resume(){
+    if(waiting&&!document.hidden)poll();
+  }
+  function poll(){
+    if(!dialog.open||refreshing)return;
+    clearTimeout(timer);
+    if(busy){timer=setTimeout(poll,2000);return}
+    draw().catch(e=>{status.textContent=e.message;if(dialog.open)timer=setTimeout(poll,12000)});
+  }
   trialBlock.className="live-trial";
-  node(body,"small","Links last 90 days and apply to watches in this browser. Connect before a film goes on sale.");
+  node(body,"small","Connected accounts receive alerts for watches in this browser for 90 days. You can use both email and Telegram.");
   let previous={};
   async function draw(message=""){
     clearTimeout(timer);
-    const data=await api("channels");
+    refreshing=true;
+    let data;
+    try{data=await api("channels")}finally{refreshing=false}
     if(!dialog.open)return;
-    if(previous.email!==JSON.stringify(data.email))showFirstSteps(data.email);
+    let firstConnect;
+    if(waiting&&data.telegram.connected)message="Telegram connected. Send a test to check your phone.";
+    if(waiting&&!data.telegram.connected&&!data.telegram.pending)message="Link expired. Connect Telegram again.";
+    waiting=!!data.telegram.pending;
+    if(previous.email!==JSON.stringify(data.email)||previous.telegram!==JSON.stringify(data.telegram))showFirstSteps(data);
     for(const kind of ["email","telegram"]){
       const item=data[kind],email=kind==="email",area=email?emailBlock:telegramBlock;
       if(previous[kind]===JSON.stringify(item))continue;
@@ -1186,7 +1234,9 @@ function alertMethods(token="",focusEmail=false){
         node(area,"p",(email?item.address:"Private chat")+" · "+(item.ready?"Connected":"Service unavailable"));
         const actions=node(area,"div","","inline");
         if(item.ready)action(actions,"Send test",async()=>{
-          await api("channels/test",{kind});await draw("Test queued. Check "+(email?"your inbox and spam folder.":"Telegram."));
+          await api("channels/test",{kind});
+          if(!email)testingTelegram=true;
+          await draw("Test queued. Check "+(email?"your inbox and spam folder.":"Telegram."));
         },"outline");
       }else if(!item.ready&&!(email&&item.pending)){
         node(area,"p",email?"Email is unavailable. The sender may be offline or out of quota.":"Telegram setup is pending.");
@@ -1228,16 +1278,25 @@ function alertMethods(token="",focusEmail=false){
           tick();countdown=setInterval(tick,1000);
         }
       }else{
-        node(area,"p","Open the ShowBell bot and tap Start. Send /stop any time to disconnect.");
-        if(link&&item.pending){
-          const a=node(area,"a","Open Telegram","quiet");
-          a.href=link;a.rel="noreferrer";
-        }else action(area,"Connect Telegram",async()=>{
-          const result=await api("channels/connect",{kind});
-          link=result.link;previous.telegram=null;
-          await draw("Tap Start in Telegram.");
-          location.assign(link);
-        },"outline");
+        if(item.pending&&item.link){
+          node(area,"p","Open Telegram and tap Start. This private link lasts 10 minutes.");
+          const actions=node(area,"div","","inline");
+          const a=node(actions,"a","Open Telegram","primary");
+          a.href=item.link;a.target="_blank";a.rel="noopener noreferrer";
+          action(actions,"Copy link",async()=>{
+            await navigator.clipboard.writeText(item.link);
+            status.textContent="Private link copied. Open it on your own phone.";
+          },"quiet");
+          telegramQR(area,item.link);
+        }else{
+          node(area,"p","Get ticket alerts in a private chat. No email required.");
+          const connect=action(area,"Connect Telegram",async()=>{
+            status.textContent="Creating your private link…";
+            await api("channels/connect",{kind});
+            await draw();
+          },"outline");
+          if(telegramMode==="connect")firstConnect=connect;
+        }
       }
       if(item.connected||item.pending)action(area.querySelector(".inline")||area,item.connected?"Disconnect":email?"Change email":"Cancel",async()=>{
         await api("channels/off",{kind});await draw(item.connected?"Disconnected.":"Cancelled.");
@@ -1285,14 +1344,18 @@ function alertMethods(token="",focusEmail=false){
         }else if(!trial.active)node(testPanel,"small","Next test available at "+timeString(trial.next)+".");
       }
     }
+    telegramMode="";
     status.textContent=message;
+    if(testingTelegram&&data.telegram.last?.event==="test"){
+      const result=data.telegram.last.result;
+      testingTelegram=result==="queued";
+      status.textContent=testingTelegram?"Sending your Telegram test…":result==="sent"?
+        "Telegram accepted the test. Check the bot chat on your phone.":
+        "Telegram could not deliver the test. Check that the bot is unblocked and try again.";
+    }
+    firstConnect?.click();
     if(trial?.active||data.telegram.pending||data.email.pending||data.email.last?.result==="queued"||data.telegram.last?.result==="queued"){
-      const poll=()=>{
-        if(!dialog.open)return;
-        if(busy){timer=setTimeout(poll,2000);return}
-        draw().catch(e=>{status.textContent=e.message;if(dialog.open)timer=setTimeout(poll,12000)});
-      };
-      timer=setTimeout(poll,data.email.pending&&data.email.last?.result==="sent"&&!trial?.active&&!data.telegram.pending?30000:6000);
+      timer=setTimeout(poll,waiting?3000:data.email.pending&&data.email.last?.result==="sent"&&!trial?.active?30000:6000);
     }
   }
   draw().catch(e=>status.textContent=e.message);

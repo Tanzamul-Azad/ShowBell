@@ -11,6 +11,7 @@
 <p align="center">
   <strong><a href="https://showbell.pages.dev/">Open ShowBell</a></strong> &nbsp; · &nbsp;
   <strong><a href="https://showbell.pages.dev/?email=1">Connect email</a></strong> &nbsp; · &nbsp;
+  <strong><a href="https://showbell.pages.dev/?telegram=1">Connect Telegram</a></strong> &nbsp; · &nbsp;
   <strong><a href="https://github.com/Tanzamul-Azad/ShowBell/releases/latest/download/ShowBell-Chrome.zip">Download extension</a></strong> &nbsp; · &nbsp;
   <a href="https://showbell.pages.dev/?setup=1">Setup guide</a>
 </p>
@@ -42,7 +43,7 @@ Open [ShowBell](https://showbell.pages.dev/) on your phone or computer. You can 
 <summary><strong>How do I connect and test notifications?</strong></summary>
 
 - **Email** — Enter your address, tap **Send code**, then enter the code and tap **Verify email**. The code expires in 10 minutes. If it takes a while, check Spam and All Mail.
-- **Telegram** — Tap **Connect Telegram**, open the private bot chat and tap **Start**. Return to ShowBell to send a test.
+- **Telegram** — In the same browser where you watch films, choose [Connect Telegram](https://showbell.pages.dev/?telegram=1). Tap **Open Telegram** on your phone or scan the private QR code on your computer. Tap **Start** in the bot chat, then return to ShowBell and tap **Send test** under Telegram. Your link is private and expires after 10 minutes. No email or extension is required.
 - **iPhone** — In Safari, use **Share → Add to Home Screen**. Open ShowBell from that icon before setting up your watch and enabling push.
 - **Live release test** — In **Email & Telegram**, choose a film that is playing now and tap **Run live test**. If a matching show appears within five minutes, look for a message marked **TEST**. This leaves your main alert in place.
 

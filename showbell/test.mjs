@@ -346,10 +346,14 @@ test("Telegram requires authenticated private /start, retries and stops",async t
   const hook=(text,type="private",id=123,signature=true)=>visit("channel/telegram",
     {message:{text,chat:{id,type},from:{id}}},signature?{"X-Telegram-Bot-Api-Secret-Token":sig}:{});
   const sig=await hash("showbell-webhook-fake");
+  assert.match((await (await hook("/start")).json()).text,/\?telegram=1/);
+  assert.equal((await (await visit("channels")).json()).telegram.link,link);
   assert.equal((await hook(start,"private",123,false)).status,403);
   await hook(start,"group");
   assert.ok((await (await visit("channels")).json()).telegram.pending);
   await hook(start);await hook(start,"private",999);
+  assert.equal((await (await visit("channels")).json()).telegram.link,undefined);
+  assert.match((await (await hook("/start")).json()).text,/is connected/);
   open();
   await Promise.all([flushTelegram(env),flushTelegram(env)]);
   assert.equal(sent,1);
