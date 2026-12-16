@@ -148,6 +148,63 @@ class CheckoutTests(unittest.TestCase):
         self.assertFalse(page.evaluate("document.documentElement.scrollWidth>innerWidth"))
         self.assertEqual(unexpected,[])
 
+    def test_first_visit_email_and_extension_setup(self):
+        root = EXT.parent
+        mail = {"ready": True}
+        def route(r):
+            path = urlsplit(r.request.url).path
+            if path == "/":
+                html = (root/"dashboard.html").read_text(encoding="utf-8")
+                return r.fulfill(content_type="text/html", body=html.replace(
+                    "<head>", '<head><meta name="showbell-cloud" content="1">'))
+            if path.startswith("/assets/"):
+                return r.fulfill(path=root/path.lstrip("/"))
+            if path == "/api/films":
+                return r.fulfill(json=dict(cloud=True, hosted=True, locations=["City"],
+                    films=[dict(slug="sample", title="Sample", status="coming-soon")]))
+            if path == "/api/channels":
+                return r.fulfill(json=dict(email=mail, telegram={"ready": True}))
+            if path == "/api/channels/connect":
+                mail.update(pending=True, address="test@example.org")
+            if path == "/api/channels/verify":
+                mail.update(pending=False, connected=True)
+            return r.fulfill(json={})
+        def open_page(mobile=False):
+            options = dict(service_workers="block")
+            if mobile:
+                options.update(user_agent="Mozilla/5.0 (Linux; Android 14) Chrome/143 Mobile",
+                               viewport={"width": 360, "height": 740}, is_mobile=True, has_touch=True)
+            ctx = self.context.browser.new_context(**options)
+            self.addCleanup(ctx.close)
+            ctx.route("**/*", route)
+            page = ctx.new_page()
+            page.set_default_timeout(5000)
+            page.goto("https://offline.test/")
+            page.get_by_text("Connect email", exact=True).wait_for()
+            return page
+        mobile = open_page(True)
+        self.assertFalse(mobile.get_by_text("Set up extension", exact=True).count())
+        self.assertFalse(mobile.evaluate("document.documentElement.scrollWidth>innerWidth"))
+        mobile.get_by_role("button", name="Hide setup").click()
+        mobile.reload()
+        mobile.locator(".film").first.wait_for()
+        self.assertFalse(mobile.locator(".first-steps").count())
+        page = open_page()
+        setup = page.get_by_role("link", name="Set up extension")
+        self.assertEqual(setup.get_attribute("href"), "/?setup=1")
+        page.get_by_text("Connect email", exact=True).click()
+        page.get_by_label("Email address").fill("test@example.org")
+        page.get_by_role("button", name="Send code").click()
+        page.get_by_label("Email code").fill("123456")
+        page.get_by_role("button", name="Verify email", exact=True).click()
+        page.get_by_text("Email connected.", exact=True).wait_for()
+        page.get_by_role("button", name="Close", exact=True).click()
+        self.assertTrue(setup.is_visible())
+        self.assertFalse(page.locator(".first-steps button.setup-action").count())
+        page.goto("https://offline.test/?email=1")
+        page.get_by_role("button", name="Send test", exact=True).wait_for()
+        self.assertEqual(page.url, "https://offline.test/")
+
     def test_web_user_replaces_suggestion_and_approves_exact_seats(self):
         # All hosts are intercepted. Exercise the real ShowBell UI and both content scripts.
         root = EXT.parent

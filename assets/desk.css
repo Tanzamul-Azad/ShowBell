@@ -99,6 +99,13 @@ footer{border-top:1px solid var(--line);padding-block:20px}
 .notice .actions{margin-top:28px;flex-wrap:wrap}
 .notice h1{font-size:clamp(34px,4vw,56px)}
 .headline{flex-wrap:wrap;align-items:end;margin-bottom:34px}
+.first-steps{display:flex;align-items:center;gap:20px 36px;border-bottom:1px solid var(--line);margin:-28px 0 32px;padding-bottom:18px}
+.setup-action{display:grid;grid-template-columns:24px 1fr;gap:0 8px;text-align:left;text-decoration:none;color:var(--plum);line-height:1.45}
+.setup-action svg{width:21px;height:21px;grid-row:1/3;align-self:center}
+.setup-action strong{font-weight:600}
+.setup-action span{font-size:14px;color:var(--stone);font-weight:400}
+.setup-action:hover strong{text-decoration:underline;text-underline-offset:3px}
+.hide-setup{min-width:40px;margin-left:auto;color:var(--stone)}
 .headline .quick-watch{font-size:14px;text-transform:none;letter-spacing:0;min-height:44px;gap:6px;padding-inline:12px}
 .headline:has(.quick-watch) .searchbar{margin-left:auto}
 .searchbar{gap:12px}
@@ -234,6 +241,9 @@ aside .primary{width:100%;min-height:48px}
   .feature img:last-child{transform:translateY(-16px)}
   .rule{margin-bottom:18px}
   .headline{margin-bottom:24px}
+  .first-steps{margin:-18px 0 24px;padding-bottom:14px;gap:8px;align-items:start;flex-direction:column;position:relative;padding-right:36px}
+  .hide-setup{position:absolute;right:-6px;top:0}
+  .first-steps:has(~ .catalogue .mobile-review){display:none}
   .headline .quick-watch{order:1;font-size:13px;padding-inline:8px}
   .headline .searchbar{order:2}
   .searchbar,.searchbar label{width:100%;max-width:none}

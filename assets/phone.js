@@ -333,6 +333,29 @@ function openOfficial(url){
   if(!url.startsWith(cineplex+"/"))return;
   window.open(url,"_blank","noopener,noreferrer");
 }
+function showFirstSteps(email={}){
+  main.querySelector(".first-steps")?.remove();
+  const title=main.querySelector(".headline");
+  if(!title||saved("setupHidden")||saved("settings")||startup.has("trial")||startup.has("seat"))return;
+  const extension=desktopBrowser&&document.documentElement.dataset.showbellExtension!=="1";
+  if(email.connected&&!extension)return;
+  const row=node(main,"section","","first-steps");
+  row.setAttribute("aria-label","Get started with ShowBell");
+  title.before(row);
+  if(!email.connected){
+    const connect=button(row,"",()=>alertMethods("",true),"setup-action","mail");
+    node(connect,"strong",email.pending?"Verify email":"Connect email");
+    node(connect,"span",email.pending?"Enter your 6-digit code.":"Get notified when tickets go on sale.");
+  }
+  if(extension){
+    const guide=node(row,"a","","setup-action");
+    guide.href="/?setup=1";
+    icon(guide,"chair");
+    node(guide,"strong","Set up extension");
+    node(guide,"span","Auto-select seats in "+desktopBrowser+".");
+  }
+  tool(row,"close","Hide setup",()=>{remember("setupHidden",true);row.remove()},"hide-setup");
+}
 function phoneHome(){
   nearbyObserver?.disconnect();
   quiet();latest=null;displayKey="";clearTimeout(pollTimer);
@@ -341,6 +364,13 @@ function phoneHome(){
   render({view:"home",films});
   const signin=account.querySelector("button");
   if(cloud){
+    if(!saved("settings")&&!saved("setupHidden")&&!startup.has("trial")&&!startup.has("seat")&&!startup.has("email")){
+      const title=main.querySelector(".headline");
+      showFirstSteps();
+      api("channels").catch(()=>({})).then(({email})=>{
+        if(title.isConnected&&(email?.pending||email?.connected)&&!document.querySelector(".channels[open]"))showFirstSteps(email);
+      });
+    }
     if(browseMode){
       document.title="Now Showing | ShowBell";
       nav.replaceChildren();
@@ -673,6 +703,10 @@ async function showCatalogue(){
       history.replaceState(null,"","/");
       remember("entered",true);
       await phoneDialog();
+    }else if(cloud&&startup.get("email")==="1"){
+      startup.delete("email");
+      history.replaceState(null,"","/");
+      alertMethods("",true);
     }else if(cloud&&startup.has("trial")){
       const id=startup.get("trial");
       startup.delete("trial");history.replaceState(null,"","/");
@@ -1061,7 +1095,7 @@ function seatPlanner(show,state){
   };
 }
 
-function alertMethods(token=""){
+function alertMethods(token="",focusEmail=false){
   const dialog=node(document.body,"dialog","","notices channels");
   dialog.setAttribute("aria-label","Email & Telegram");
   const bar=node(dialog,"div","","branch-header");
@@ -1100,6 +1134,7 @@ function alertMethods(token=""){
     clearTimeout(timer);
     const data=await api("channels");
     if(!dialog.open)return;
+    if(previous.email!==JSON.stringify(data.email))showFirstSteps(data.email);
     for(const kind of ["email","telegram"]){
       const item=data[kind],email=kind==="email",area=email?emailBlock:telegramBlock;
       if(previous[kind]===JSON.stringify(item))continue;
@@ -1132,7 +1167,8 @@ function alertMethods(token=""){
         input.setAttribute("aria-label",pending?"Email code":"Email address");
         if(pending&&oldValue&&/^\d+$/.test(oldValue))input.value=oldValue;
         input.required=true;
-        if(refocus)input.focus({preventScroll:true});
+        if(refocus||focusEmail)input.focus({preventScroll:true});
+        focusEmail=false;
         const actions=node(area,"div","","inline");
         const submit=action(actions,pending?"Verify email":"Send code",async()=>{
           if(!input.reportValidity())return;

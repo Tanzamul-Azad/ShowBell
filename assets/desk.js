@@ -5,6 +5,8 @@ const tabs={"all":"All films","now-showing":"Now showing","coming-soon":"Coming 
 const webMode=location.protocol==="http:"||location.protocol==="https:";
 let films=[], index=-1, tab="all", count=2, branches=[true,true], timer, title="", search="";
 const paths={
+  mail:"M2 5h20v14H2zM2 6l10 7L22 6",
+  close:"M6 6l12 12M18 6L6 18",
   star:"M12 1.6l3.1 7 7.6.7-5.7 5 1.7 7.5L12 17.9 5.3 21.8 7 14.3 1.3 9.3l7.6-.7Z",
   bell:"M18 8a6 6 0 1 0-12 0c0 6-3 7-3 9h18c0-2-3-3-3-9M10 21q2 2 4 0",
   user:"M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2M16 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0",

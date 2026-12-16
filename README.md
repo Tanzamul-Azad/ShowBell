@@ -10,10 +10,12 @@
 
 <p align="center">
   <strong><a href="https://showbell.pages.dev/">Open ShowBell</a></strong> &nbsp; · &nbsp;
-  <a href="https://showbell.pages.dev/?demo=1">Try the demo</a> &nbsp; · &nbsp;
-  <a href="https://showbell.pages.dev/?now=1">Now showing</a> &nbsp; · &nbsp;
-  <a href="https://showbell.pages.dev/?setup=1">Extension setup</a>
+  <strong><a href="https://showbell.pages.dev/?email=1">Connect email</a></strong> &nbsp; · &nbsp;
+  <strong><a href="https://github.com/Tanzamul-Azad/ShowBell/releases/latest/download/ShowBell-Chrome.zip">Download extension</a></strong> &nbsp; · &nbsp;
+  <a href="https://showbell.pages.dev/?setup=1">Setup guide</a>
 </p>
+
+**New to ShowBell?** [Connect your email](https://showbell.pages.dev/?email=1), enter the six-digit code and tap **Send test**. Check your inbox before you start a watch. On desktop Chrome or Edge, [set up the extension](#install-auto-select-on-desktop) to select seats automatically. Phone alerts work without it.
 
 [![ShowBell film catalogue with an alert for two tickets at Bashundhara City and Shimanto Shambhar](docs/images/catalogue.png)](https://showbell.pages.dev/)
 
@@ -68,10 +70,10 @@ In this example, choosing Regular saves ৳100 for two tickets, but the suggeste
 
 ### Install auto-select on desktop
 
-1. Open the [setup guide](https://showbell.pages.dev/?setup=1) and click **Download extension**. Extract the [ZIP file](https://showbell.pages.dev/assets/ShowBell-Chrome.zip) into a folder you will keep.
+1. [Download ShowBell-Chrome.zip](https://github.com/Tanzamul-Azad/ShowBell/releases/latest/download/ShowBell-Chrome.zip) and extract it into a folder you will keep. On Windows, right-click the ZIP and choose **Extract All**.
 2. Enter `chrome://extensions` in Chrome or `edge://extensions` in Edge. Turn on **Developer mode**.
 3. Click **Load unpacked** and select the extracted folder containing `manifest.json`.
-4. Return to the guide and click **Check installation**. If a seat map is already open, use **Refresh & restore seats**. Sign in to [Star Cineplex](https://starcineplex.com/) in the same browser profile.
+4. Open the [setup guide](https://showbell.pages.dev/?setup=1). If the guide was already open, click **Check installation**. Refresh any other ShowBell tabs and sign in to [Star Cineplex](https://starcineplex.com/) in the same browser profile.
 
 ## Run ShowBell yourself
 
