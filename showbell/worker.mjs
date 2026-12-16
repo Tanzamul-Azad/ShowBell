@@ -15,7 +15,6 @@ const headers={"cache-control":"private, no-store","x-frame-options":"DENY","ref
 const json=(data,status=200,other={})=>Response.json(data,{status,headers:{...headers,...other}});
 const fail=(detail,status=400)=>json({detail},status);
 const lifetime=90*86400;
-const preset="preset";
 function snapshot(row){
   const subscribed=!!row?.subscription;
   if(!row?.watch)return {active:false,subscribed};
@@ -74,7 +73,7 @@ async function check(db,row,inventory,env={},scheduled=false){
       time,data,found.length?"Shows available":"Watching for matching shows.",...version);
     if(!saved.meta.changes)return;
   }
-  if(found.length&&device!==preset&&!trial){
+  if(found.length&&!trial){
     // Save the show alert first. Slow maps must never delay the release notification.
     const [picks,names]=await Promise.all([recommend(found,watch,inventory),hallLabels(inventory)]);
     const enriched=found.map(s=>{
@@ -89,7 +88,7 @@ async function check(db,row,inventory,env={},scheduled=false){
 }
 export async function tick(db,env={}){
   const time=now();
-  const {results}=await stmt(db,"SELECT * FROM alerts WHERE watch IS NOT NULL AND (expires IS NULL OR expires>?) AND (alerted IS NULL OR (device NOT LIKE 'trial:%' AND (alerted>? OR due IS NOT NULL))) ORDER BY device LIKE 'trial:%',due IS NULL,updated LIMIT 32",time,time-900).all();
+  const {results}=await stmt(db,"SELECT * FROM alerts WHERE device!='preset' AND watch IS NOT NULL AND (expires IS NULL OR expires>?) AND (alerted IS NULL OR (device NOT LIKE 'trial:%' AND (alerted>? OR due IS NOT NULL))) ORDER BY device LIKE 'trial:%',due IS NULL,updated LIMIT 32",time,time-900).all();
   const inventory=new Map();
   for(let i=0;i<results.length;i+=4){
     await Promise.all(results.slice(i,i+4).map(row=>check(db,row,inventory,env,true)));
@@ -110,6 +109,7 @@ async function handle(req,env,ctx){
     const res=await env.ASSETS.fetch(new Request(new URL(target,url.origin),req));
     const out=new Response(res.body,res);
     for(const [k,v] of Object.entries(headers))out.headers.set(k,v);
+    if(path==="/assets/share.png"&&res.ok)out.headers.set("Cache-Control","public, max-age=86400");
     if(path==="/assets/ShowBell-Chrome.zip"&&res.ok){
       out.headers.set("Content-Type","application/zip");
       out.headers.set("Content-Disposition",'attachment; filename="ShowBell-Chrome.zip"');
@@ -118,9 +118,9 @@ async function handle(req,env,ctx){
   }
   const cookie=req.headers.get("cookie")?.match(/(?:^|;\s*)__Host-sbdevice=([a-f0-9]{64})(?:;|$)/)?.[1];
   if(path==="/api/films"&&!post){
-    const [films,p,featured]=await Promise.all([movies(),pushInfo(db),read(db,preset)]);
+    const [films,p]=await Promise.all([movies(),pushInfo(db)]);
     const token=cookie||hex(crypto.getRandomValues(new Uint8Array(32)));
-    return json({films,locations,hosted:true,cloud:true,pushKey:p.publicKey,featured:!!featured?.watch},200,
+    return json({films,locations,hosted:true,cloud:true,pushKey:p.publicKey},200,
       {"Set-Cookie":"__Host-sbdevice="+token+"; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age="+lifetime});
   }
   if(path==="/api/unlock")return fail("Reload ShowBell to open the app.",410);

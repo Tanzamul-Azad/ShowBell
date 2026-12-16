@@ -22,7 +22,6 @@ function fareLines(parent,fares,count){
 }
 let hosted=false;
 let cloud=false;
-let featured=false;
 let pushMessage="",pushBusy=false;
 const receipts=new Map();
 let testReceipt=null;
@@ -80,7 +79,7 @@ function showGroups(parent,groups){
   }
 }
 function deliveryHint(){
-  return hosted?"Phone alerts enabled. The server checks even when your PC is off.":"Phone alerts enabled. Keep the PC running.";
+  return hosted?"Alerts are on. We’ll keep checking when you close this tab.":"Phone alerts enabled. Keep the PC running.";
 }
 const startup=new URLSearchParams(location.search);
 const demoMode=webMode&&startup.get("demo")==="1";
@@ -217,7 +216,7 @@ function phoneSettings(side){
   const prefs=node(side,"div","","phone-prefs");
   if(cloud){
     preferredZone(prefs);
-    node(prefs,"small","This alert is saved in this browser. You can enable notifications after you start.");
+    node(prefs,"small","Manage this alert in the same browser. You can turn on notifications after you start.");
     return;
   }
   phoneButton(prefs);
@@ -375,21 +374,11 @@ function phoneHome(){
       document.title="Now Showing | ShowBell";
       nav.replaceChildren();
       button(nav,"Back to ShowBell",()=>location.assign("/"),"quiet");
-    }else if(!saved("settings")&&!saved("demoSeen")){
-      button(document.querySelector(".headline"),"Try demo",()=>location.assign("/?demo=1"),"quiet");
     }
     signin.textContent="My tickets";
     signin.title="Open Star Cineplex";
     signin.className="quiet";
     icon(signin,"external");
-    const i=films.findIndex(f=>f.slug==="avengers-doomsday");
-    if(!browseMode&&featured&&i>=0){
-      const shortcut=button(document.querySelector(".headline"),"Doomsday alert",()=>{
-        index=i;count=2;branches=cinemas.map((_,j)=>j<2);
-        phoneAction("start",{index:i,count:2,branches:[0,1]});
-      },"outline quick-watch","bell");
-      shortcut.title="Watch 2 tickets at Bashundhara City and Shimanto Shambhar";
-    }
     return;
   }
   if(saved("loginOpened")){signin.textContent="My tickets";signin.title="Check sign-in on Star Cineplex"}
@@ -666,10 +655,13 @@ async function showCatalogue(){
     linked=data.phone;
     hosted=Boolean(data.hosted);
     cloud=Boolean(data.cloud);
-    featured=Boolean(data.featured);
     if(cloud)pairingRequested=false;
     films=data.films;
     setLocations(data.locations);
+    if(cloud&&!saved("settings")&&index<0){
+      count=1;
+      branches=cinemas.map(()=>true);
+    }
     if(cloud&&browseMode){
       // Advance sales can start while the catalogue still says Coming soon.
       films=films.filter(f=>f.status==="now-showing"||
@@ -680,7 +672,7 @@ async function showCatalogue(){
       const ids=(startup.get("branches")||"").split(",").filter(v=>/^\d+$/.test(v)).map(Number);
       branches=cinemas.map((_,i)=>!ids.length||ids.includes(i));
       if(!branches.some(Boolean))branches=cinemas.map(()=>true);
-      count=/^(?:[1-9]|10)$/.test(startup.get("count"))?Number(startup.get("count")):2;
+      count=/^(?:[1-9]|10)$/.test(startup.get("count"))?Number(startup.get("count")):1;
       phoneHome();
       if(startup.get("film")===films[index].slug)await browseShowtimes(films[index],count,pickedBranches(),startup.get("seat"));
       return;
@@ -723,9 +715,6 @@ async function showCatalogue(){
 }
 function extensionGuide(parent,inPlanner){
   const steps=node(parent,"div","","notice-body setup-steps");
-  if(!desktopBrowser){
-    node(steps,"p","You can receive alerts on your phone. To set up automatic seat selection, open this page in Chrome or Edge on a computer.");
-  }
   node(steps,"p","Confirm your seats once. ShowBell retries busy pages for up to 10 minutes and alerts you when payment options appear. You sign in and pay on Cineplex.");
   const download=node(steps,"a","Download extension","primary");
   download.href="/assets/ShowBell-Chrome.zip";download.download="ShowBell-Chrome.zip";
@@ -762,6 +751,15 @@ function showGuide(){
   main.replaceChildren();nav.remove();account.replaceChildren();
   const home=node(account,"a","Open ShowBell","quiet");home.href="/";
   const section=node(main,"section","","guide-page");
+  if(!desktopBrowser){
+    document.title="Ticket alerts | ShowBell";
+    node(section,"h1","Ticket alerts");
+    node(section,"p","Choose a film, your branches and the number of tickets. Tap Watch for shows to get a release alert.");
+    node(section,"p","Check seat maps here and book on Star Cineplex. Automatic seat selection requires Chrome or Edge on a computer.");
+    button(section,"Browse films",()=>location.assign("/"),"primary","chair");
+    button(section,"Connect email",()=>location.assign("/?email=1"),"quiet","mail");
+    return;
+  }
   node(section,"h1","Extension setup");
   if(document.documentElement.dataset.showbellExtension==="1"){
     const upgraded=!!document.documentElement.dataset.showbellVersion;
@@ -777,15 +775,13 @@ function showGuide(){
     node(section,"p","Extension not detected. Enable ShowBell in this browser profile and check again.").setAttribute("role","status");
   }
   extensionGuide(section,false);
-  if(desktopBrowser)button(section,"Check installation",()=>location.replace("/?setup=1&check=1"),"outline","refresh");
-  else button(section,"Open on phone",()=>location.assign("/"),"outline");
+  button(section,"Check installation",()=>location.replace("/?setup=1&check=1"),"outline","refresh");
 }
 if(guideMode){
   // Wait for the browser's document_end content script to announce itself.
   if(document.readyState==="complete")showGuide();
   else window.addEventListener("load",showGuide,{once:true});
 }else if(demoMode){
-  remember("demoSeen",true);
   import("./demo.js").then(module=>module.startDemo()).catch(()=>{
     main.replaceChildren();
     node(main,"p","The demo could not load.");
@@ -1042,7 +1038,7 @@ function seatPlanner(show,state){
         note.textContent="Auto-select needs the ShowBell extension for "+desktopBrowser+". No seats held.";
         button(actions,"Set up auto-select",setup,"primary");
       }else{
-        note.textContent="Choose seats on Cineplex to reserve them. Auto-select requires ShowBell on desktop Chrome or Edge.";
+        note.textContent="This is a preview. Select your seats on Star Cineplex to reserve them.";
       }
     }
     if(notice)note.textContent=notice;
@@ -1058,7 +1054,8 @@ function seatPlanner(show,state){
       },autoReady?"quiet":"outline","bell");
       check.disabled=submitting||!valid()||changed;
     }
-    button(actions,"Choose manually on Cineplex",()=>openOfficial(show.link),supportsSetup||autoReady?"quiet":"outline","external");
+    const manualOnly=!supportsSetup&&!autoReady;
+    button(actions,manualOnly?"Choose seats on Cineplex":"Choose manually on Cineplex",()=>openOfficial(show.link),manualOnly?"primary":"quiet","external");
   }
   async function loadMap(){
     if(busy||handoff||!box.open||Date.now()<nextRefresh)return;
@@ -1252,16 +1249,19 @@ function alertMethods(token="",focusEmail=false){
     const stamp=JSON.stringify([trial,connected,latest?.started,films.length]);
     if(stamp!==previous.trial){
       previous.trial=stamp;
+      const expanded=trialBlock.querySelector("details")?.open;
       trialBlock.replaceChildren();
       trialBlock.hidden=!connected;
       if(connected){
-        node(trialBlock,"strong","Live release test");
+        const testPanel=node(trialBlock,"details");
+        testPanel.open=Boolean(expanded||trial?.active);
+        node(testPanel,"summary","Live release test");
         if(trial){
-          node(trialBlock,"p",trial.title+" · "+trial.description);
+          node(testPanel,"p",trial.title+" · "+trial.description);
           const detail=trial.found?"Match at "+timeString(trial.found):trial.checked?"Checked at "+timeString(trial.checked):"Started at "+timeString(trial.started);
-          node(trialBlock,"small",detail+" · Dhaka time");
+          node(testPanel,"small",detail+" · Dhaka time");
           if(trial.show){
-            const links=node(trialBlock,"div","","inline");
+            const links=node(testPanel,"div","","inline");
             button(links,"Review seats",()=>{
               dialog.close();
               seatPlanner(trial.show,{film:trial.film,count:trial.count,trial:true});
@@ -1272,17 +1272,17 @@ function alertMethods(token="",focusEmail=false){
         if(!trial||trial.next<=Date.now()/1000){
           const options=films.filter(f=>f.status==="now-showing"&&f.slug!==latest?.film);
           if(options.length){
-            node(trialBlock,"p","Check a current film for up to 5 minutes using "+(latest?.active?"your branches and ticket count":"one ticket at any branch")+". A match sends a test to connected accounts. Your watch stays on.");
-            const select=node(trialBlock,"select");
+            node(testPanel,"p","Check a current film for up to 5 minutes using "+(latest?.active?"your branches and ticket count":"one ticket at any branch")+". A match sends a test to connected accounts. Your watch stays on.");
+            const select=node(testPanel,"select");
             select.setAttribute("aria-label","Test film");
             for(const film of options)node(select,"option",film.title).value=film.slug;
-            action(trialBlock,"Run live test",async()=>{
+            action(testPanel,"Run live test",async()=>{
               status.textContent="Scheduling test…";
               await api("channels/trial",{film:select.value});
               await draw("You can close this tab. Check your connected accounts.");
             });
           }
-        }else if(!trial.active)node(trialBlock,"small","Next test available at "+timeString(trial.next)+".");
+        }else if(!trial.active)node(testPanel,"small","Next test available at "+timeString(trial.next)+".");
       }
     }
     status.textContent=message;
@@ -1299,9 +1299,11 @@ function alertMethods(token="",focusEmail=false){
 }
 if(webMode&&!demoMode&&!guideMode&&document.querySelector('meta[name="showbell-cloud"]')){
   const footer=document.querySelector("footer");
-  footer.append(" ");
-  const guide=node(footer,"a","Extension setup","quiet");
-  guide.href="/?setup=1";guide.target="_blank";guide.rel="noopener";
+  if(desktopBrowser){
+    footer.append(" ");
+    const guide=node(footer,"a","Extension setup","quiet");
+    guide.href="/?setup=1";guide.target="_blank";guide.rel="noopener";
+  }
   const tools=document.querySelector(".utility .wrap");
   tools.classList.add("with-channels");
   button(tools,"Email & Telegram",()=>alertMethods(),"notice-link");

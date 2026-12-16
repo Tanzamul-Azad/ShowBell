@@ -17,7 +17,7 @@
 
 **New to ShowBell?** [Connect your email](https://showbell.pages.dev/?email=1), enter the six-digit code and tap **Send test**. Check your inbox before you start a watch. On desktop Chrome or Edge, [set up the extension](#install-auto-select-on-desktop) to select seats automatically. Phone alerts work without it.
 
-[![ShowBell film catalogue with an alert for two tickets at Bashundhara City and Shimanto Shambhar](docs/images/catalogue.png)](https://showbell.pages.dev/)
+[![ShowBell film catalogue, branch selection and ticket preferences](docs/images/catalogue.png)](https://showbell.pages.dev/)
 
 **Waiting for a release?** Pick a film and your branches. ShowBell checks the public schedule about once a minute, even when your PC is off. You can get an alert by email, Telegram or browser notification.
 
@@ -36,7 +36,7 @@ Open [ShowBell](https://showbell.pages.dev/) on your phone or computer. You can 
 
 | Choose a film and tickets | Pick your branches | Connect your alerts |
 | :---: | :---: | :---: |
-| ![Two tickets for Avengers: Doomsday](docs/images/alert.png) | ![Two branches selected in the branch picker](docs/images/branches.png) | ![Email verification and Telegram connection options](docs/images/notifications.png) |
+| ![Set up a ticket alert for an upcoming film](docs/images/alert.png) | ![Choose all branches or individual locations](docs/images/branches.png) | ![Email verification and Telegram connection options](docs/images/notifications.png) |
 
 <details>
 <summary><strong>How do I connect and test notifications?</strong></summary>
@@ -73,7 +73,8 @@ In this example, choosing Regular saves ৳100 for two tickets, but the suggeste
 
 | Your device | How to continue |
 | --- | --- |
-| Phone or browser without the extension | Tap **Choose manually on Cineplex**. Select the seats again on the official cinema map. |
+| Phone | Tap **Choose seats on Cineplex**. Select the seats on the official cinema map. No installation is needed. |
+| Desktop without the extension | Open the setup guide or select **Choose manually on Cineplex**. |
 | Desktop Chrome or Edge with the extension | Review the backup groups, click **Select & continue** and confirm the show, seats and subtotal once. Leave ShowBell and Cineplex open. |
 
 > [!IMPORTANT]

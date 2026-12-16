@@ -42,7 +42,7 @@ svg{display:block;width:16px;height:16px;flex:none;fill:none;stroke:currentColor
 .extension-setup{width:min(520px,94vw)}
 .guide-page{width:min(100%,640px);margin:auto}
 .guide-page h1{font-size:clamp(32px,4vw,48px);margin-bottom:20px}
-.guide-page>p{margin-bottom:20px;color:var(--deep)}
+.guide-page>p{margin-bottom:20px;color:var(--stone)}
 .guide-page .setup-steps{padding:0;overflow:visible;margin-bottom:22px}
 .setup-steps{line-height:1.65}
 .setup-steps>p{margin-top:0;color:var(--ink)}
@@ -106,8 +106,7 @@ footer{border-top:1px solid var(--line);padding-block:20px}
 .setup-action span{font-size:14px;color:var(--stone);font-weight:400}
 .setup-action:hover strong{text-decoration:underline;text-underline-offset:3px}
 .hide-setup{min-width:40px;margin-left:auto;color:var(--stone)}
-.headline .quick-watch{font-size:14px;text-transform:none;letter-spacing:0;min-height:44px;gap:6px;padding-inline:12px}
-.headline:has(.quick-watch) .searchbar{margin-left:auto}
+.guide-page>.quiet{margin-left:16px}
 .searchbar{gap:12px}
 .searchbar label{display:flex;gap:10px;align-items:center;border-bottom:1px solid var(--stone);min-height:44px;color:var(--stone);max-width:260px}
 .searchbar input{min-width:0;width:100%;color:var(--ink);outline:none}
@@ -244,7 +243,6 @@ aside .primary{width:100%;min-height:48px}
   .first-steps{margin:-18px 0 24px;padding-bottom:14px;gap:8px;align-items:start;flex-direction:column;position:relative;padding-right:36px}
   .hide-setup{position:absolute;right:-6px;top:0}
   .first-steps:has(~ .catalogue .mobile-review){display:none}
-  .headline .quick-watch{order:1;font-size:13px;padding-inline:8px}
   .headline .searchbar{order:2}
   .searchbar,.searchbar label{width:100%;max-width:none}
   .catalogue{display:flex;flex-direction:column;gap:28px}
@@ -427,6 +425,7 @@ aside .primary{width:100%;min-height:48px}
 .channels a{margin-right:16px}
 .channels .live-trial select{display:block;background:white;border:1px solid var(--line);padding:10px;width:100%;margin-bottom:12px;text-overflow:ellipsis}
 .channels .live-trial .primary{width:100%}
+.channels .live-trial summary{cursor:pointer;color:var(--plum);font-size:15px;font-weight:500}
 @media(max-width:550px){.utility .with-channels>span{display:none}.utility .with-channels{gap:16px}}
 .demo-site .mast{flex-wrap:nowrap}
 .demo-site #account{display:flex;margin:0;white-space:nowrap}

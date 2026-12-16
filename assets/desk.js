@@ -113,8 +113,16 @@ function home(){
   const input=node(label,"input");input.type="search";input.placeholder="Search films";input.setAttribute("aria-label","Search films");input.value=search;
   tool(bar,"refresh","Refresh films",()=>send("refresh"),"refresh");
   const layout=node(main,"div","","catalogue"),grid=node(layout,"section","","grid"),side=node(layout,"aside");
+  let picked=false;
   for(const [key,text] of Object.entries(tabs)){
-    const b=button(nav,text,()=>{tab=key;search=input.value="";browse();draw()});
+    const b=button(nav,text,()=>{
+      tab=key;search=input.value="";browse();
+      if(webMode&&cloud&&tab!=="all"&&films[index]?.status!==tab){
+        const first=films.findIndex(f=>f.status===tab);
+        if(first>=0){index=first;picked=false;settings()}
+      }
+      draw();
+    });
     b.dataset.tab=key;
   }
   function browse(){
@@ -127,7 +135,7 @@ function home(){
     films.forEach((f,i)=>{
       if((tab!=="all"&&f.status!==tab)||!f.title.toLowerCase().includes(search.trim().toLowerCase()))return;
       const card=button(grid,"",()=>{
-        index=i;
+        index=i;picked=true;
         grid.querySelectorAll("button").forEach(el=>el.setAttribute("aria-pressed",String(el===card)));
         settings();
         if(matchMedia("(max-width:720px)").matches){
@@ -135,7 +143,7 @@ function home(){
           side.querySelector("button").focus({preventScroll:true});
         }
       },"film");
-      card.setAttribute("aria-pressed",String(i===index));
+      card.setAttribute("aria-pressed",String(i===index&&(picked||!matchMedia("(max-width:720px)").matches)));
       const art=node(card,"div","","poster");image(art,f.poster);
       const labels=node(art,"div","","badges");
       for(const tag of f.badges||[])node(labels,"span",tag,tag.endsWith("D")?"":"rating");
@@ -324,7 +332,7 @@ function render(s){
   if(s.view==="home"){
     if(s.locations)setLocations(s.locations);
     const prior=films[index]?.url;films=s.films;
-    index=films.findIndex(f=>prior?f.url===prior:f.title.includes("Doomsday"));
+    index=prior?films.findIndex(f=>f.url===prior):0;
     if(index<0)index=0;
     return home();
   }
