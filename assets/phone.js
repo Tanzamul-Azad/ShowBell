@@ -5,7 +5,7 @@ const key="ticket-desk.";
 let branchFilter="";
 let lowestFirst=false;
 const taka=n=>"৳"+(n/100).toLocaleString("en-US");
-const categoryName=name=>name.replace(/[-_]/g," ").replace(/\b\w/g,c=>c.toUpperCase());
+const categoryName=name=>name==="vip"?"VIP":name[0].toUpperCase()+name.slice(1).replace(/_/g," ");
 const listedFares=show=>Object.entries(show.prices||{}).filter(([,n])=>Number.isSafeInteger(n)&&n>0)
   .map(([category,price])=>({category,price})).sort((a,b)=>a.price-b.price);
 function fareLines(parent,fares,count){
@@ -177,11 +177,30 @@ function showPeriod(){return saved("show-period")||"any"}
 const weekdays=[[6,"Sat"],[0,"Sun"],[1,"Mon"],[2,"Tue"],[3,"Wed"],[4,"Thu"],[5,"Fri"]];
 function showDays(){const days=saved("show-days");return Array.isArray(days)?days.filter(d=>Number.isInteger(d)&&d>=0&&d<=6):[]}
 function showAgain(){return saved("show-again")!==false}
+function seatClasses(){const list=saved("seat-classes");return Array.isArray(list)?list.filter(c=>typeof c==="string"&&/^[a-z-]{1,30}$/.test(c)):[]}
+const classSummary=list=>list.map(categoryName).join(" or ");
+// Current prices per branch and class. One request per page.
+let priceRequest=null;
+function loadPrices(){
+  priceRequest??=api("prices").then(d=>Array.isArray(d.prices)?d.prices:[]).catch(()=>{priceRequest=null;return []});
+  return priceRequest;
+}
+// Price range of each class at these branches, cheapest first.
+function classPrices(list,branches){
+  const found=new Map();
+  for(const p of list){
+    if(branches.length&&!branches.includes(p.branch))continue;
+    const known=found.get(p.category);
+    found.set(p.category,known?{...known,min:Math.min(known.min,p.min),max:Math.max(known.max,p.max)}:{category:p.category,min:p.min,max:p.max});
+  }
+  return [...found.values()].sort((a,b)=>a.min-b.min||a.max-b.max);
+}
+const priceRange=c=>c.min===c.max?taka(c.min):taka(c.min)+"–"+taka(c.max).replace("৳","");
 function daySummary(days=[]){return days.length?weekdays.filter(([d])=>days.includes(d)).map(([,name])=>name).join(", "):"Any day"}
 let savePrefs=Promise.resolve();
 function persistPrefs(info){
   if(!latest)return;
-  const values={zone:seatZone(),period:showPeriod(),days:showDays(),again:showAgain()};
+  const values={zone:seatZone(),period:showPeriod(),days:showDays(),again:showAgain(),classes:seatClasses()};
   info.textContent="Saving…";
   savePrefs=savePrefs.then(()=>api("preferences",values)).then(()=>{
     info.textContent="Saved for this watch.";
@@ -190,6 +209,38 @@ function persistPrefs(info){
 function preferredZone(parent){
   const region=node(parent,"details","","zone-picker");
   const label=node(region,"summary");
+  // Seat class comes first. Suggested seats, alerts and auto-booking stay in it.
+  node(region,"strong","Seat class","picker-title");
+  const classBox=node(region,"div","","day-picker class-picker");
+  classBox.setAttribute("role","group");classBox.setAttribute("aria-label","Seat class");
+  const classNote=node(region,"small","Loading today’s prices…");
+  function paintClasses(){
+    loadPrices().then(list=>{
+      if(!classBox.isConnected)return;
+      const branches=latest?.active?latest.branches:pickedBranches();
+      const options=classPrices(list,branches);
+      const chosen=seatClasses();
+      for(const c of chosen)if(!options.some(o=>o.category===c))options.push({category:c});
+      classBox.replaceChildren();
+      const any=button(classBox,"Any class",()=>{remember("seat-classes",[]);changeClasses()},"outline");
+      any.setAttribute("aria-pressed",String(!chosen.length));
+      for(const o of options){
+        const b=button(classBox,categoryName(o.category)+(o.min?" "+priceRange(o):""),()=>{
+          const now=new Set(seatClasses());
+          if(now.has(o.category))now.delete(o.category);else now.add(o.category);
+          remember("seat-classes",[...now]);changeClasses();
+        },"outline");
+        b.dataset.category=o.category;
+        b.setAttribute("aria-pressed",String(chosen.includes(o.category)));
+      }
+      classNote.textContent=options.some(o=>o.min)?"Today’s prices at your branches, per ticket. A new release can cost more.":
+        "Prices are unavailable right now. You can still choose Any class.";
+    });
+  }
+  function changeClasses(){checkedSeats.clear();paintClasses();summary();persistPrefs(info);refreshAutoBook()}
+  paintClasses();
+  region.addEventListener("toggle",()=>{if(region.open)paintClasses()});
+  node(region,"strong","Showtime and days","picker-title");
   const times=node(region,"select","","show-filter");
   times.setAttribute("aria-label","Preferred showtime");
   for(const [value,name] of [["any","Any showtime"],["day","Before 5 PM"],["evening","5 PM or later"]]){
@@ -235,10 +286,11 @@ function preferredZone(parent){
   }
   function summary(){
     const where=area.querySelector('[aria-pressed="true"]')?.textContent||"Middle center";
-    label.textContent=where+" · "+times.selectedOptions[0].textContent+" · "+daySummary(showDays());
+    const classes=seatClasses();
+    label.textContent=(classes.length?classSummary(classes)+" · ":"")+where+" · "+times.selectedOptions[0].textContent+" · "+daySummary(showDays());
   }
   summary();
-  node(region,"small","Days decide which shows alert you. Showtime and seat area only rank the suggested seats.");
+  node(region,"small","Days decide which shows alert you. Seat class, showtime and seat area choose the suggested seats.");
   const info=node(region,"small");
   info.setAttribute("role","status");
 }
@@ -483,7 +535,7 @@ async function phoneAction(type,values={}){
   try{
     if(type==="start"){
       const selection={film:films[values.index].slug,branches:values.branches,count:values.count};
-      if(cloud)Object.assign(selection,{zone:seatZone(),period:showPeriod(),days:showDays(),again:showAgain()});
+      if(cloud)Object.assign(selection,{zone:seatZone(),period:showPeriod(),days:showDays(),again:showAgain(),classes:seatClasses()});
       pushMessage="";testReceipt=null;
       remember("settings",selection);
       const watch=await api("watch",selection);
@@ -542,16 +594,18 @@ function autoBook(box,state,movie){
   box.replaceChildren();
   node(box,"strong","Auto-book on this computer");
   const root=document.documentElement.dataset;
-  if(root.showbellExtension!=="1"||!newer(root.showbellVersion,"1.3.0")){
-    node(box,"p",(root.showbellExtension==="1"?"Update the ShowBell extension to 1.3.0":"Install the ShowBell extension")+
-      " to select seats and go to checkout the moment tickets open.");
+  if(root.showbellExtension!=="1"||!newer(root.showbellVersion,"1.3.1")){
+    node(box,"p",(root.showbellExtension==="1"?"Update the ShowBell extension to 1.3.1":"Install the ShowBell extension")+
+      " to select seats in your class and go to checkout the moment tickets open.");
     const guide=node(box,"a","Extension setup","quiet");guide.href="/?setup=1";
     return;
   }
   const armed=armedStatus();
   const keep="Keep this computer awake with this browser open and signed in to Star Cineplex. You finish any security check and pay yourself.";
+  const tickets=n=>n+(n===1?" ticket":" tickets");
   if(armed?.film===state.film&&["armed","triggered","booking"].includes(armed.state)){
-    const limits=armed.count+(armed.count===1?" ticket":" tickets")+" · up to ৳"+armed.maxPrice.toLocaleString("en-US")+" each";
+    const limits=tickets(armed.count)+" · "+(armed.classes?.length?classSummary(armed.classes):"Any class")+
+      " · "+armed.branches+(armed.branches===1?" branch":" branches")+" · up to ৳"+armed.maxPrice.toLocaleString("en-US")+" each";
     node(box,"p",{armed:"Armed · "+limits+".",triggered:"Tickets opened. Picking seats in the new tab.",booking:"Checkout started. Check the Cineplex tab."}[armed.state]).setAttribute("role","status");
     if(armed.state==="armed")node(box,"small",armed.lastCheck?"Checked "+timeString(armed.lastCheck/1000)+(armed.lastError?" · "+armed.lastError:" · every 30 seconds"):"Checking…");
     const row=node(box,"div","","arm-actions");
@@ -562,13 +616,19 @@ function autoBook(box,state,movie){
   }
   if(armed?.film===state.film&&armed.ended)node(box,"small",armed.ended);
   if(armed?.state==="armed")node(box,"small","Armed for "+armed.title+". Arming this film replaces it.");
-  node(box,"p","When a matching show opens, the extension opens it, picks the best "+state.count+(state.count===1?" seat":" seats")+
-    " within your price and goes to checkout once.");
+  // The alert's settings decide what to book. Only the price limit is set here.
+  const classes=seatClasses();
+  node(box,"p",tickets(state.count)+" · "+(classes.length?classSummary(classes):"Any class")+" · "+branchSummary(state.branches),"auto-what");
+  const seats=state.count+(state.count===1?" seat":" seats");
+  node(box,"p",state.shows?.length?"Shows are open. Arming books the earliest one within your price right away: the extension picks the best "+
+    seats+" and goes to checkout once.":"When a matching show opens, the extension opens it, picks the best "+seats+" within your price and goes to checkout once.");
   const row=node(box,"label","","max-price");
   node(row,"span","Max price per ticket (৳)");
   const input=node(row,"input");
   input.type="number";input.min="50";input.max="10000";input.step="50";input.inputMode="numeric";input.placeholder="1000";
-  input.dataset.key="auto-max";input.value=saved("auto-max."+state.film)||"";
+  const key="auto-max."+state.film+"."+classes.join(",");
+  input.dataset.key="auto-max";input.value=saved(key)||"";
+  const hint=node(box,"small",classes.length?"":"Choose a seat class in the alert settings to fill this in, or type a price.");
   const actions=node(box,"div","","arm-actions");
   const go=button(actions,"Arm auto-booking",()=>{},"primary","bell");
   voiceTest(actions);
@@ -578,17 +638,25 @@ function autoBook(box,state,movie){
     const ok=Number.isInteger(max)&&max>=50&&max<=10000&&!!movie?.id&&ids.every(Boolean);
     go.disabled=!ok;
     if(!ok)return void delete go.dataset.showbellArm;
-    remember("auto-max."+state.film,max);
-    go.dataset.showbellArm=JSON.stringify({film:state.film,movieId:movie.id,title:movie.title,count:state.count,maxPrice:max,
+    remember(key,max);
+    go.dataset.showbellArm=JSON.stringify({film:state.film,movieId:movie.id,title:movie.title,count:state.count,maxPrice:max,classes,
       branches:state.branches,venues:ids,days:state.days||[],period:state.period||"any",zone:state.zone||"middle-center"});
   }
   input.oninput=update;update();
+  // Fill the limit from today's top price for the chosen class at these branches.
+  if(classes.length)loadPrices().then(list=>{
+    const known=classPrices(list,state.branches).filter(c=>classes.includes(c.category));
+    if(!box.isConnected||!known.length)return;
+    hint.textContent=known.map(c=>categoryName(c.category)+" "+priceRange(c)).join(" · ")+" at your branches today. A new release can cost more.";
+    if(!input.value){input.value=String(Math.max(...known.map(c=>c.max))/100);update()}
+  });
   node(box,"small",keep);
 }
-document.addEventListener("showbell-armed",()=>{
+function refreshAutoBook(){
   const box=main.querySelector(".auto-book");
   if(box&&latest?.active)autoBook(box,latest,films.find(f=>f.slug===latest.film));
-});
+}
+document.addEventListener("showbell-armed",refreshAutoBook);
 function paintWatch(state){
   const movie=films.find(f=>f.slug===state.film);
   const change=JSON.stringify(state);
@@ -608,6 +676,7 @@ function paintWatch(state){
   const hasShows=state.shows.length>0;
   linked=state.phone;
   if(cloud&&Array.isArray(state.days)){remember("show-days",state.days);remember("show-again",state.again!==false)}
+  if(cloud&&Array.isArray(state.classes))remember("seat-classes",state.classes);
   if(hasShows&&state.alerted&&saved("heard")!==alertKey(state))
     document.querySelector(".notices:not(.channels)")?.close();
   ring(state);
@@ -666,6 +735,8 @@ function paintWatch(state){
       if(target)button(section,label+" · "+state.plan.choice.map(s=>s.seatId).join(", "),()=>seatPlanner(target,state),"quiet","chair");
       else node(section,"p","The selected show is no longer listed. Check other shows.");
     }
+    // Armed status stays visible after the release, and a film already selling can be armed too.
+    if(cloud&&desktopBrowser)autoBook(node(section,"section","","auto-book"),state,movie);
     if(state.alerted)node(section,"small","First detected at "+timeString(state.alerted)+" in Dhaka.");
     if(state.delivery||state.subscribed)node(section,"small",receiptLabel(state)||"","delivery-status").setAttribute("role","status");
     const matching=state.shows.map(show=>show.branch);
@@ -975,14 +1046,15 @@ function seatPlanner(show,state){
     const a=autobook();
     if(!a||autoTried||!box.open||!live||!map?.open||pending()||handoff||state.sample)return;
     autoTried=true;
-    const max=a.maxPrice*100;
-    const within=list=>list.length===state.count&&list.every(s=>s?.available&&s.price<=max);
+    const max=a.maxPrice*100,classes=a.classes||[];
+    const within=list=>list.length===state.count&&list.every(s=>s?.available&&s.price<=max&&(!classes.length||classes.includes(s.category)));
     const current=choice.map(c=>map.seats.find(s=>same(s,c)));
     const groups=[...map.suggestions,...(map.fares||[]).filter(f=>f.codes.length)];
     const pick=within(current)?current:[...groups.filter(g=>!g.split),...groups.filter(g=>g.split)]
       .map(g=>g.codes.map(id=>map.seats.find(s=>s.seatId===id))).find(within);
     if(!pick){
-      notice="Auto-booking found no "+state.count+(state.count===1?" seat":" seats")+" within ৳"+a.maxPrice+" each. Pick seats yourself.";
+      notice="Auto-booking found no "+state.count+(state.count===1?" seat":" seats")+(classes.length?" in "+classSummary(classes):"")+
+        " within ৳"+a.maxPrice+" each. Pick seats yourself.";
       return draw();
     }
     if(pick!==current)select(pick);
@@ -1209,7 +1281,9 @@ function seatPlanner(show,state){
     busy=true;clearTimeout(timer);controls();
     try{
       const endpoint=state.browse?"showtimes?"+state.query:"seats?map=1";
-      const result=await api(endpoint+"&id="+encodeURIComponent(show.id)+"&zone="+encodeURIComponent(seatZone())+(state.trial?"&trial=1":""));
+      const auto=state.browse&&autobook();
+      const result=await api(endpoint+"&id="+encodeURIComponent(show.id)+"&zone="+encodeURIComponent(seatZone())+(state.trial?"&trial=1":"")+
+        (auto?.classes?.length?"&classes="+auto.classes.join(","):""));
       if(!box.open)return;
       map=result;live=true;attempt=0;
       const removed=choice.filter(c=>!map.seats.some(s=>s.available&&same(s,c)));
@@ -1420,7 +1494,7 @@ function alertMethods(token="",focusEmail=false,telegramMode=""){
         const pending=item.pending;
         const delivery=item.last?.result;
         node(area,"p",!pending?"Backup alerts by email. They can arrive a minute or two after Telegram and may land in Spam.":
-          delivery==="sent"?"Gmail sent the code to "+item.address+". Check Spam or All Mail for “Verify your ShowBell email”.":
+          delivery==="sent"?"Gmail sent the code to "+item.address+". Check Spam or All Mail for “Verify your ShowBell email”. If it’s in Spam, tap Not spam so your ticket alerts reach your inbox.":
           delivery==="failed"?"Gmail could not send your code. Try resending or change your email.":
           "Waiting for Gmail to send your code to "+item.address+". Usually about a minute.");
         const input=node(area,"input");

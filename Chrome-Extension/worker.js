@@ -151,13 +151,13 @@ const armed=async()=>(await local.get(armKey))[armKey];
 const saveArm=a=>local.set({[armKey]:a});
 function armStatus(a){
   if(!a)return null;
-  const {film,title,count,maxPrice,branches,days,state,armedAt,expires,lastCheck=0,lastError="",ended="",show=null}=a;
-  return {film,title,count,maxPrice,branches:branches.length,days,state,armedAt,expires,lastCheck,lastError,ended,show};
+  const {film,title,count,maxPrice,classes=[],branches,days,state,armedAt,expires,lastCheck=0,lastError="",ended="",show=null}=a;
+  return {film,title,count,maxPrice,classes,branches:branches.length,days,state,armedAt,expires,lastCheck,lastError,ended,show};
 }
 async function arm(input){
   if(!ShowBellArmed.valid(input))return {ok:false};
-  const {film,movieId,title,count,maxPrice,branches,venues,days,period,zone}=input;
-  const a={film,movieId,title,count,maxPrice,branches,venues,days,period,zone,state:"armed",armedAt:Date.now(),expires:Date.now()+armLife};
+  const {film,movieId,title,count,maxPrice,classes=[],branches,venues,days,period,zone}=input;
+  const a={film,movieId,title,count,maxPrice,classes,branches,venues,days,period,zone,state:"armed",armedAt:Date.now(),expires:Date.now()+armLife};
   await saveArm(a);
   // 30 seconds is Chrome's shortest repeating alarm. One request per check, for one film.
   await chrome.alarms.create(armAlarm,{periodInMinutes:.5});
@@ -203,7 +203,8 @@ async function checkArmed(){
   await chrome.alarms.clear(armAlarm);
   await chrome.windows.update(tab.windowId,{focused:true,drawAttention:true}).catch(()=>{});
   await chrome.notifications.create("showbell-armed",{type:"basic",iconUrl:"icon-192.png",title:"ShowBell · Tickets are open",
-    message:a.title+": picking "+a.count+(a.count===1?" seat":" seats")+" within BDT "+a.maxPrice+" each. Stay close to finish the security check and pay.",
+    message:a.title+": picking "+a.count+(a.count===1?" seat":" seats")+((a.classes||[]).length?" in "+a.classes.join(" or "):"")+
+      " within BDT "+a.maxPrice+" each. Stay close to finish the security check and pay.",
     priority:2,requireInteraction:true}).catch(()=>{});
   speak("ShowBell. Tickets are open for "+a.title+". Selecting your seats now. Please come to your computer.");
 }
@@ -212,7 +213,7 @@ async function autobook(plan,source){
   const a=await armed();
   if(a?.state!=="triggered"||a.tab!==source||Date.now()-a.triggeredAt>=triggerWindow||!validPlan(plan)||
      plan.path!==a.show.path||plan.seats.length!==a.count||
-     ![plan.seats,...plan.backups].every(g=>g.every(s=>s.price<=a.maxPrice)))return {ok:false};
+     ![plan.seats,...plan.backups].every(g=>g.every(s=>ShowBellArmed.allowed(s,a))))return {ok:false};
   await saveArm({...a,state:"booking"});
   const result=await open(plan,source,true);
   if(!result.ok)await saveArm({...a,state:"ended",ended:result.blocked?"A checkout for this show is already active.":"Checkout could not start. Review the show yourself."});
@@ -263,7 +264,7 @@ async function handle(msg,sender){
     if(msg.type==="autobook"){
       const a=await armed();
       return a?.state==="triggered"&&a.tab===id&&Date.now()-a.triggeredAt<triggerWindow?
-        {showId:a.show.id,count:a.count,maxPrice:a.maxPrice,title:a.title}:null;
+        {showId:a.show.id,count:a.count,maxPrice:a.maxPrice,classes:a.classes||[],title:a.title}:null;
     }
     if(msg.type==="open"&&msg.autobook)return autobook(msg.plan,id);
     if(msg.type==="open")return open(msg.plan,id);

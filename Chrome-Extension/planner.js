@@ -74,8 +74,10 @@
     let a;
     try{a=JSON.parse(b.dataset.showbellArm)}catch{return}
     const plural=(n,word)=>n+" "+word+(n===1?"":word.endsWith("ch")?"es":"s");
+    const names=(a.classes||[]).map(c=>c.replace(/-/g," ").replace(/\b\w/g,x=>x.toUpperCase()));
     const text=["Arm auto-booking for "+a.title+"?",
-      plural(a.count,"ticket")+" · up to BDT "+a.maxPrice+" each · "+plural(a.branches.length,"branch")+(a.days.length?" · selected days only":" · any day"),
+      plural(a.count,"ticket")+(names.length?" · "+names.join(" or "):" · any class")+" · up to BDT "+a.maxPrice+" each · "+
+        plural(a.branches.length,"branch")+(a.days.length?" · selected days only":" · any day"),
       "When a matching show opens, ShowBell opens it, picks the best seats within your price and continues to checkout once. This can hold real seats.",
       "You finish any security check and pay on Star Cineplex yourself.",
       "Keep this computer awake with this browser open and signed in to Star Cineplex."];

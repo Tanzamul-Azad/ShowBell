@@ -552,7 +552,7 @@ class CheckoutTests(unittest.TestCase):
         show = dict(id=show_id, branch=branch, day="17 Dec", label="1:15 PM 2D", link=link, available=4,
                     compared=True, prices={"premium": 40000}, groups=[])
         watch = dict(film="sample", active=True, started=78, count=2, branches=[0], days=[], period="any",
-                     zone="middle-center", again=True, shows=[], status="Watching for matching shows.")
+                     zone="middle-center", again=True, classes=["premium"], shows=[], status="Watching for matching shows.")
         seats = [dict(row="D", column=n, category="premium", price=40000, seatId=f"D0{n}", available=True)
                  for n in range(1, 5)]
         def route(r):
@@ -571,10 +571,17 @@ class CheckoutTests(unittest.TestCase):
             if url.path in ["/assets/desk.js", "/assets/phone.js", "/assets/desk.css", "/assets/Outfit.ttf"]:
                 return r.fulfill(path=root / url.path.lstrip("/"))
             if url.path == "/api/films":
-                return r.fulfill(json=dict(cloud=True, hosted=True, locations=[branch], venues=[venue],
+                return r.fulfill(json=dict(cloud=True, hosted=True, locations=[branch, "Sony Square, Mirpur"],
+                    venues=[venue, "07ce0273-2b9f-4563-a02c-bb160284cb3b"],
                     films=[dict(slug="sample", id=movie, title="Sample", status="coming-soon")]))
+            if url.path == "/api/prices":
+                return r.fulfill(json=dict(prices=[dict(branch=0, category="premium", min=40000, max=45000),
+                                                   dict(branch=0, category="vip", min=90000, max=90000),
+                                                   dict(branch=3, category="royal", min=140000, max=180000)]))
             if url.path == "/api/status":
-                return r.fulfill(json=dict(watch, updated=int(time.time())))
+                # After the release the watch lists shows. The armed status must stay visible.
+                return r.fulfill(json=dict(watch, updated=int(time.time()), shows=[show] if selling["on"] else [],
+                                           alerted=int(time.time()) if selling["on"] else None))
             if url.path == "/api/showtimes" and "id=" not in url.query:
                 return r.fulfill(json=dict(shows=[show] if selling["on"] else []))
             if url.path == "/api/showtimes":
@@ -592,7 +599,15 @@ class CheckoutTests(unittest.TestCase):
         page.goto("https://showbell.pages.dev/")
         page.get_by_role("button", name="Test voice").click()
         page.get_by_role("button", name=re.compile("^Test voice · ")).wait_for()
+        page.get_by_text("2 tickets · Premium · Bashundhara City", exact=True).wait_for()
+        page.get_by_text("Premium ৳400–450 at your branches today.", exact=False).wait_for()
         price = page.get_by_label("Max price per ticket (৳)")
+        self.assertEqual(price.input_value(), "450", "filled from today's Premium price")
+        # The class picker offers classes at the chosen branch only, with today's prices.
+        page.locator(".zone-picker summary").click()
+        self.assertEqual(page.locator(".class-picker button").all_inner_texts(),
+                         ["Any class", "Premium ৳400–450", "VIP ৳900"])
+        self.assertEqual(page.locator(".class-picker [aria-pressed=true]").all_inner_texts(), ["Premium ৳400–450"])
         price.fill("500")
         arm = page.get_by_role("button", name="Arm auto-booking")
         prompts = []
@@ -601,8 +616,8 @@ class CheckoutTests(unittest.TestCase):
             dialog.accept()
         page.on("dialog", accept)
         arm.click()
-        page.get_by_text("Armed · 2 tickets · up to ৳500 each.", exact=True).wait_for()
-        self.assertIn("up to BDT 500 each · 1 branch · any day", prompts[0])
+        page.get_by_text("Armed · 2 tickets · Premium · 1 branch · up to ৳500 each.", exact=True).wait_for()
+        self.assertIn("2 tickets · Premium · up to BDT 500 each · 1 branch · any day", prompts[0])
         self.assertIn("You finish any security check and pay", prompts[0])
         page.get_by_text("every 30 seconds", exact=False).wait_for()
         self.assertTrue(api_calls and api_calls[0] == "/inventory/api/shows?movieId=" + movie)
@@ -626,6 +641,7 @@ class CheckoutTests(unittest.TestCase):
         self.assertEqual(len(prompts), 2, "the booking itself asks nothing more")
         page.reload()
         page.get_by_text("Checkout started. Check the Cineplex tab.", exact=True).wait_for()
+        self.assertGreaterEqual(page.locator(".phone-show").count(), 1, "status shown beside the open shows")
         calls = len(api_calls)
         worker.evaluate("checkArmed()")
         page.wait_for_timeout(500)

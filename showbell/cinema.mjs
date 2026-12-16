@@ -70,6 +70,30 @@ export async function shows(watch){
   const data=await read("/inventory/api/shows?movieId="+watch.id);
   return eligible(data,watch);
 }
+// Current ticket prices per branch and class, used to suggest an auto-booking limit.
+export function priceGuide(data){
+  const found=new Map();
+  for(const s of Array.isArray(data)?data:[]){
+    const branch=venueIds.indexOf(s?.venueId);
+    if(branch<0||s.ownerOrgId!==org||s.status!=="Selling")continue;
+    for(const p of Array.isArray(s.pricing)?s.pricing:[]){
+      if(!Number.isSafeInteger(p?.price)||p.price<=0||!/^[a-z-]{1,30}$/.test(p?.category))continue;
+      const key=branch+"|"+p.category,known=found.get(key);
+      found.set(key,known?{...known,min:Math.min(known.min,p.price),max:Math.max(known.max,p.price)}:
+        {branch,category:p.category,min:p.price,max:p.price});
+    }
+  }
+  return [...found.values()].sort((a,b)=>a.branch-b.branch||a.max-b.max);
+}
+let guide={at:0,value:null};
+// One request for tomorrow's full schedule covers every branch. Prices change rarely.
+export async function prices(now=Date.now()){
+  if(guide.value&&now-guide.at<3600000)return guide.value;
+  const day=new Date(now+30*3600000).toISOString().slice(0,10);
+  const value=priceGuide(await read("/inventory/api/shows?date="+day,21600));
+  guide={at:now,value};
+  return value;
+}
 // Only decorate the list after the release alert is queued.
 export async function hallLabels(inventory){
   if(!inventory.has("halls"))inventory.set("halls",read("/catalog/api/halls",3600)
@@ -121,8 +145,8 @@ export function rank(seats,count,prices,structured=false,zone="",includeFront=fa
     const c=block[0].category;
     const codes=block.map(s=>s.seatId);
     const label=(together.length?"":"SPLIT | ")+codes.join(" ")+" | "+
-      c[0].toUpperCase()+c.slice(1)+" | "+money(prices[c]*count);
-    return structured?{codes,label,split:!together.length,score:score(block,rows.indexOf(block[0].row))}:label;
+      classLabel(c)+" | "+money(prices[c]*count);
+    return structured?{codes,label,split:!together.length,category:c,price:prices[c],score:score(block,rows.indexOf(block[0].row))}:label;
   });
 }
 export function responseError(response){
@@ -133,7 +157,11 @@ export function responseError(response){
   error.permanent=response.status>=400&&response.status<500&&![408,429].includes(response.status);
   return error;
 }
-export function layout(data,show,count,zone=""){
+export const classLabel=c=>c==="vip"?"VIP":c[0].toUpperCase()+c.slice(1);
+// Seat classes a person chose, such as premium or vip. Empty means any class.
+export const validClasses=list=>Array.isArray(list)&&list.length<=10&&list.every(c=>typeof c==="string"&&/^[a-z-]{1,30}$/.test(c))&&
+  new Set(list).size===list.length;
+export function layout(data,show,count,zone="",classes=[]){
   if(data.showId!==show.id||!Array.isArray(data.seats))throw Error("Map unavailable");
   const open=data.onlineSalesOpen!==false&&data.salesWindowOpen!==false&&
     data.salesChannel!=="Counter"&&(show.cutoff||show.start)>Date.now();
@@ -151,7 +179,10 @@ export function layout(data,show,count,zone=""){
     return {row:s.row,column,section,seatId:s.seatId,category:s.category,
       price,available,status:available?"Available":"Unavailable"};
   }).sort((a,b)=>rows.indexOf(a.row)-rows.indexOf(b.row)||a.column-b.column);
-  const suggestions=rank(seats,count,show.prices,true,zone);
+  // A chosen class narrows the suggested groups. The map still shows every seat.
+  const pool=classes.length?seats.map(s=>classes.includes(s.category)?s:{...s,status:"Unavailable"}):seats;
+  const suggestions=rank(pool,count,show.prices,true,zone);
+  if(classes.length&&!suggestions.length)suggestions.push(...rank(pool,count,show.prices,true,zone,true).slice(0,1));
   const fares=Object.entries(show.prices).filter(([,price])=>Number.isSafeInteger(price)&&price>0)
     .sort((a,b)=>a[1]-b[1]).map(([category,price])=>{
       const stock=seats.filter(s=>s.category===category&&s.available);
@@ -166,8 +197,8 @@ export function layout(data,show,count,zone=""){
     });
   return {open,rows,seats,fares,suggestions,groups:suggestions.map(g=>g.label),checkedAt:Date.now()};
 }
-export async function seatsFor(show,count,zone=""){
-  return layout(await read("/inventory/api/shows/"+show.id+"/availability"),show,count,zone);
+export async function seatsFor(show,count,zone="",classes=[]){
+  return layout(await read("/inventory/api/shows/"+show.id+"/availability"),show,count,zone,classes);
 }
 
 export function preferredShows(shows,period){
@@ -189,8 +220,9 @@ export async function recommend(shows,watch,inventory){
       inventory.set(key,read("/inventory/api/shows/"+show.id+"/availability"));
     }
     // Many watches share a ticket count and seat area. Rank each combination once per check.
-    const memo="layout:"+show.id+":"+watch.count+":"+(watch.zone||"");
-    if(!inventory.has(memo))inventory.set(memo,inventory.get(key).then(data=>layout(data,show,watch.count,watch.zone)));
+    const classes=watch.classes||[];
+    const memo="layout:"+show.id+":"+watch.count+":"+(watch.zone||"")+":"+classes.join(",");
+    if(!inventory.has(memo))inventory.set(memo,inventory.get(key).then(data=>layout(data,show,watch.count,watch.zone,classes)));
     const map=await inventory.get(memo);
     const first=map.suggestions[0];
     if(!first)return;

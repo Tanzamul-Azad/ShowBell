@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ShowBell | Star Cineplex",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "permissions": ["storage","notifications","alarms","webRequest","tts"],
   "icons": {"192":"icon-192.png"},
   "description": "Auto-book within your limits when tickets open, retry busy seat pages and call you for the security check and manual payment.",

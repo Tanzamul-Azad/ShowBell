@@ -21,6 +21,7 @@ All requests are plain `GET` requests to `https://api.kichole.com`, with no key 
 | --- | --- |
 | `/catalog/api/movies?listing=active&orgId=ORG` | Films now showing and coming soon |
 | `/inventory/api/shows?movieId=MOVIE_ID` | Every show for one film, including cancelled and draft shows |
+| `/inventory/api/shows?date=YYYY-MM-DD` | Every branch's shows around one day, for all films. Add `venueId=` for one branch |
 | `/inventory/api/shows/SHOW_ID/availability` | The live seat map of one show |
 | `/catalog/api/halls` | Hall names, venues and capacity |
 
@@ -69,6 +70,8 @@ ShowBell counts a seat as free only when its status is `Available`, it is not lo
 ## What ShowBell does not use
 
 Holding seats and checking out need your own signed-in Cineplex session and Cineplex's security check. A server that did this for you would need your account and would have to get past that check, so ShowBell does not. On desktop, the extension instead clicks in your own signed-in tab after you confirm the exact seats and price. It stops at the payment page.
+
+For seat-class price ranges, the server reads `/inventory/api/shows?date=YYYY-MM-DD`, which lists every branch's shows for one day in about 200 KB. It uses tomorrow's date, keeps the result for an hour and caches the request for six.
 
 When auto-booking is armed, the extension itself calls `/inventory/api/shows?movieId=` for that one film every 30 seconds, from the person's browser. On a 429 or 403 it waits at least two minutes, or longer if `Retry-After` says so. It stops after it books once.
 

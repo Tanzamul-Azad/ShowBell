@@ -1,7 +1,7 @@
 import {websiteNotices} from "./notices.mjs";
 import {channels,service,flushTelegram,cleanupChannels,limit} from "./channels.mjs";
 import {submitFeedback} from "./feedback.mjs";
-import {site,locations,venueIds,movies,hallLabels,seatsFor,recommend,matches,validDays} from "./cinema.mjs";
+import {site,locations,venueIds,movies,prices,hallLabels,seatsFor,recommend,matches,validDays,validClasses} from "./cinema.mjs";
 import {schedule} from "./recovery.mjs";
 import {pushInfo,validSub,sendPush} from "./push.mjs";
 import {planFor,choiceValid,startPlan,retryPlans} from "./plans.mjs";
@@ -22,13 +22,13 @@ const checkFor=(db,row)=>row?.watch?stmt(db,"SELECT checked,status FROM movie_ch
 function snapshot(row,check){
   const subscribed=!!row?.subscription;
   if(!row?.watch)return {active:false,subscribed};
-  const {film,branches,count,period,zone,days=[],again=false}=JSON.parse(row.watch);
+  const {film,branches,count,period,zone,days=[],again=false,classes=[]}=JSON.parse(row.watch);
   const last=row.notified||row.alerted;
   const recent=!!last&&now()-last<live;
   const stale=!!row.alerted&&!recent&&!again;
   const status=recent?"Shows available":row.alerted&&again?"Watching for new matching shows.":
     row.updated||check?.checked?check?.status||row.status:row.status;
-  return {active:true,film,branches,count,period,zone,days,again,started:row.started,
+  return {active:true,film,branches,count,period,zone,days,again,classes,started:row.started,
     updated:Math.max(row.updated||0,check?.checked||0)||null,alerted:row.alerted,notified:last||null,
     shows:recent||stale?JSON.parse(row.hits||"[]"):[],subscribed,delivery:row.delivery,status,stale};
 }
@@ -213,6 +213,8 @@ async function handle(req,env,ctx){
     return json({films,locations,venues:venueIds,hosted:true,cloud:true,pushKey:p.publicKey},200,
       {"Set-Cookie":"__Host-sbdevice="+token+"; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age="+lifetime});
   }
+  if(path==="/api/prices"&&!post)
+    return json({prices:await prices().catch(()=>[])},200,{"Cache-Control":"public, max-age=1800"});
   if(path==="/api/unlock")return fail("Reload ShowBell to open the app.",410);
   const id=cookie?await digest(cookie):null;
   if(path==="/api/channels"||path.startsWith("/api/channels/"))return channels(req,env,ctx,id,path);
@@ -234,7 +236,8 @@ async function handle(req,env,ctx){
           if(!url.searchParams.has("id"))return json({shows});
           const show=shows.find(s=>s.id===url.searchParams.get("id"));
           if(!show)return fail("This show is no longer available. Refresh showtimes.");
-          return json(await seatsFor(show,count,url.searchParams.get("zone")||""));
+          const classes=url.searchParams.get("classes")?.split(",")||[];
+          return json(await seatsFor(show,count,url.searchParams.get("zone")||"",validClasses(classes)?classes:[]));
         }catch(e){
           return json({detail:"Cineplex could not refresh this show.",retryAfter:e.retryAfter||0,permanent:!!e.permanent},503);
         }
@@ -261,7 +264,7 @@ async function handle(req,env,ctx){
       const show=status.shows.find(s=>s.id===url.searchParams.get("id"));
       if(!show||status.stale)return fail("Check again for current seats.");
       try{
-        const map=await seatsFor(show,status.count,url.searchParams.get("zone")||"");
+        const map=await seatsFor(show,status.count,url.searchParams.get("zone")||"",status.classes);
         return json(url.searchParams.has("map")?map:{groups:map.groups,fares:map.fares});
       }catch(e){
         return json({detail:"Seat map unavailable",retryAfter:e.retryAfter||0,permanent:!!e.permanent},503);
@@ -298,22 +301,22 @@ async function handle(req,env,ctx){
     return json({ok:true});
   }
   if(path==="/api/preferences"&&row?.watch){
-    const {zone,period,days=[],again=true}=await req.json();
-    if(!validPrefs(zone,period,days,again))return fail("Choose a preferred area, time and days.");
-    const watch={...JSON.parse(row.watch),zone,period,days:[...days].sort((a,b)=>a-b),again};
+    const {zone,period,days=[],again=true,classes=[]}=await req.json();
+    if(!validPrefs(zone,period,days,again,classes))return fail("Choose a preferred area, time and days.");
+    const watch={...JSON.parse(row.watch),zone,period,days:[...days].sort((a,b)=>a-b),again,classes};
     // A wider day choice can match shows that are already on sale. Recheck this watch now.
     await run(db,"UPDATE alerts SET watch=?,updated=NULL WHERE device=? AND started=?",JSON.stringify(watch),id,row.started);
     ctx.waitUntil(recheck(db,env,watch.id,id));
     return json({ok:true});
   }
   if(path==="/api/watch"){
-    const {film,branches,count,zone="middle-center",period="any",days=[],again=true}=await req.json();
-    if(!validPrefs(zone,period,days,again))return fail("Choose a preferred area, time and days.");
+    const {film,branches,count,zone="middle-center",period="any",days=[],again=true,classes=[]}=await req.json();
+    if(!validPrefs(zone,period,days,again,classes))return fail("Choose a preferred area, time and days.");
     if(!Array.isArray(branches)||!branches.length||branches.length>locations.length||
        !branches.every(i=>Number.isInteger(i)&&locations[i])||!Number.isInteger(count)||count<1||count>10)return fail("Choose a branch and 1–10 tickets.");
     const movie=(await movies()).find(f=>f.slug===film);
     if(!movie)return fail("Refresh the catalogue first.");
-    const watch={film,branches:[...new Set(branches)],count,title:movie.title,id:movie.id,zone,period,days:[...days].sort((a,b)=>a-b),again};
+    const watch={film,branches:[...new Set(branches)],count,title:movie.title,id:movie.id,zone,period,days:[...days].sort((a,b)=>a-b),again,classes};
     const started=Date.now();
     await run(db,"INSERT INTO alerts(device,watch,started,status,expires) VALUES(?,?,?,'Checking the schedule…',?) ON CONFLICT(device) DO UPDATE SET watch=excluded.watch,started=excluded.started,expires=excluded.expires,updated=NULL,alerted=NULL,notified=NULL,seen=NULL,fresh=NULL,recheck=NULL,hits=NULL,lease=0,status=excluded.status,delivery=NULL,due=NULL",
       id,JSON.stringify(watch),started,now()+lifetime);
@@ -327,9 +330,9 @@ async function handle(req,env,ctx){
   }
   return fail("Not found",404);
 }
-function validPrefs(zone,period,days=[],again=true){
+function validPrefs(zone,period,days=[],again=true,classes=[]){
   return typeof zone==="string"&&/^(middle|back)-(left|center|right)$/.test(zone)&&["any","day","evening"].includes(period)&&
-    validDays(days)&&typeof again==="boolean";
+    validDays(days)&&typeof again==="boolean"&&validClasses(classes);
 }
 // Check one browser's watch right away, outside the shared schedule.
 async function recheck(db,env,movie,device){

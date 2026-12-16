@@ -32,7 +32,7 @@ Open [ShowBell](https://showbell.pages.dev/) on your phone or computer. You can 
 
 1. Choose a film under **Coming soon** and set the number of **Tickets**.
 2. Tap **Change** next to **Branches**. Pick your locations or **All branches**, then tap **Apply**.
-3. Optional: tap **Middle center · Any showtime · Any day** to choose days, a showtime and a seat area. Days decide which shows alert you. Keep **Any day** if the release date is unknown. **Alert me again when new shows open** is on by default.
+3. Optional: tap **Middle center · Any showtime · Any day** to choose a seat class, days, a showtime and a seat area. Each class shows today's price range at your branches, for example **Premium ৳400–800**. Suggested seats stay in the class you pick. Days decide which shows alert you. Keep **Any day** if the release date is unknown. **Alert me again when new shows open** is on by default.
 4. Open **Email & Telegram** and connect Telegram, email or both. Use **Send test** for each one and check your chat or inbox.
 5. Return to the film and tap **Watch for shows**. For push notifications, tap **Enable browser alerts** and allow notifications.
 
@@ -43,7 +43,7 @@ Open [ShowBell](https://showbell.pages.dev/) on your phone or computer. You can 
 <details>
 <summary><strong>How do I connect and test notifications?</strong></summary>
 
-- **Telegram (recommended)** — In the same browser where you watch films, choose [Connect Telegram](https://showbell.pages.dev/?telegram=1). Tap **Open Telegram** on your phone or scan the private QR code on your computer. Tap **Start** in the bot chat, then return to ShowBell and tap **Send test** under Telegram. Your link is private and expires after 10 minutes. Alerts include suggested seats and a **Book on Star Cineplex** button. Give the chat a loud custom notification sound in Telegram so you don't miss it.
+- **Telegram (recommended)** — In the same browser where you watch films, choose [Connect Telegram](https://showbell.pages.dev/?telegram=1). Tap **Open Telegram** on your phone or scan the private QR code on your computer. Tap **Start** in the bot chat, then return to ShowBell and tap **Send test** under Telegram. Your link is private and expires after 10 minutes. Alerts list the cinema, date, showtime, seats, class and price on separate lines, with a button that names the seats, for example **Book K4 K5 on Star Cineplex**. Every link says what it opens. Give the chat a loud custom notification sound in Telegram so you don't miss it.
 - **Email (backup)** — Enter your address, tap **Send code**, then enter the code and tap **Verify email**. The code expires in 10 minutes. If it takes a while, check Spam and All Mail. Email can arrive a minute or two after Telegram, and the sender has a daily limit.
 - **iPhone** — In Safari, use **Share → Add to Home Screen**. Open ShowBell from that icon before setting up your watch and enabling push.
 - **Live release test** — In **Email & Telegram**, choose a film that is playing now and tap **Run live test**. If a matching show appears within five minutes, look for a message marked **TEST**. This leaves your main alert in place.
@@ -55,7 +55,7 @@ Each browser keeps its own watch. Use the same browser to change or stop it. Cle
 <details>
 <summary><strong>What will my ticket alert look like?</strong></summary>
 
-The email shows the first matching show. On a phone, tap **Choose seats on Star Cineplex**. On desktop, open **Review seats in ShowBell** in the browser where you installed the extension. Both links open the same show. No seats are held when the email arrives.
+The alert leads with the show its suggested seats are in, in your seat class if you chose one. If none of the shows checked has your party's seats together in that class, it says so. On a phone, tap **Choose seats on Star Cineplex**. On desktop, open **Review seats in ShowBell** in the browser where you installed the extension. Both links open the same show. No seats are held when the email arrives.
 
 The film, times and availability below are an example.
 
@@ -96,13 +96,13 @@ After **Continue**, automatic resubmission requires an explicit, recognized Cine
 
 ### Auto-book when tickets open
 
-On desktop Chrome or Edge with extension **v1.3.0**, ShowBell can take a watched film all the way to the Cineplex payment page by itself. You set it up once.
+On desktop Chrome or Edge with extension **v1.3.1**, ShowBell can take a watched film all the way to the Cineplex payment page by itself. You set it up once.
 
-1. Set up an alert for the film with your branches, ticket count and days.
+1. Set up an alert for the film with your branches, ticket count, days and seat class.
 2. Sign in to [Star Cineplex](https://starcineplex.com/) in the same browser profile.
-3. On the watch page, under **Auto-book on this computer**, enter the most you will pay per ticket and click **Arm auto-booking**. Check the limits and confirm. Click **Test voice** to hear the spoken alert.
+3. On the watch page, under **Auto-book on this computer**, check the maximum price per ticket. It is filled in from today's top price for your class at your branches. Change it if you like, then click **Arm auto-booking**. Check the limits and confirm. Click **Test voice** to hear the spoken alert.
 
-While armed, the extension checks the film's schedule every 30 seconds. When a show at your branches and days opens with enough seats within your price, it opens that show in ShowBell and picks the best seats within your price. Suggested groups come first, then any group in a class you can afford. It then continues to Cineplex checkout once, without asking again. It notifies you and speaks when tickets open, when the Cineplex security check appears, and when payment is ready.
+While armed, the extension checks the film's schedule every 30 seconds. When a show at your branches and days opens with enough seats in your class within your price, it opens that show in ShowBell and picks the best seats there. Suggested groups come first, then the best group in your class. It never books another class. If the film is already selling, arming books the earliest matching show right away. It then continues to Cineplex checkout once, without asking again. It notifies you and speaks when tickets open, when the Cineplex security check appears, and when payment is ready.
 
 You finish the security check and pay on Star Cineplex. ShowBell never clicks **Pay** and never sees passwords, OTPs or PINs.
 
@@ -118,7 +118,7 @@ The voice uses a Bangla (Bangladesh) voice to read the English alerts when your 
 
 ### Install auto-select on desktop
 
-**Upgrading?** Extract the new ZIP over the existing extension folder, click the reload arrow on its Extensions card, approve the updated permissions and refresh ShowBell. Keep just one copy enabled. The extension uses notifications for checkout updates, watches for failed seat-page loads on Star Cineplex, and in v1.3.0 reads the Cineplex schedule and speaks alerts while auto-booking is armed.
+**Upgrading?** Extract the new ZIP over the existing extension folder, click the reload arrow on its Extensions card, approve the updated permissions and refresh ShowBell. Keep just one copy enabled. The extension uses notifications for checkout updates, watches for failed seat-page loads on Star Cineplex, and since v1.3.0 reads the Cineplex schedule and speaks alerts while auto-booking is armed. v1.3.1 books only the seat class you chose.
 
 1. [Download ShowBell-Chrome.zip](https://github.com/Tanzamul-Azad/ShowBell/releases/latest/download/ShowBell-Chrome.zip) and extract it into a folder you will keep. On Windows, right-click the ZIP and choose **Extract All**.
 2. Enter `chrome://extensions` in Chrome or `edge://extensions` in Edge. Turn on **Developer mode**.

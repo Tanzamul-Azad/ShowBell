@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {eligible,venueIds,rank,layout,preferredShows,recommend} from "./cinema.mjs";
+import {eligible,venueIds,rank,layout,preferredShows,recommend,priceGuide} from "./cinema.mjs";
 import {planFor,startPlan,retryPlans} from "./plans.mjs";
 import worker,{tick} from "./worker.mjs";
 import {pushInfo,validSub} from "./push.mjs";
@@ -229,6 +229,32 @@ test("lowest category includes front rows on explicit choice and reports sold-ou
   assert.equal(sold.fares[1].codes.length,2);
 });
 
+test("a chosen seat class narrows suggestions and uses front rows only as a fallback",()=>{
+  const show={id:sample.id,start:Date.now()+60000,prices:{premium:45000,vip:90000}};
+  const back={showId:sample.id,seats:chairs.map(s=>s.row==="C"?{...s,category:"vip"}:s)};
+  const vip=layout(back,show,2,"",["vip"]).suggestions;
+  assert.ok(vip.length&&vip.every(g=>g.codes.every(c=>c.startsWith("C"))));
+  assert.match(vip[0].label,/ \| VIP \| BDT 1,800$/);
+  const front={showId:sample.id,seats:chairs.map(s=>s.row==="A"?{...s,category:"vip"}:s)};
+  assert.ok(layout(front,show,2,"",["vip"]).suggestions[0].codes.every(c=>c.startsWith("A")));
+  assert.ok(layout(front,show,2).suggestions[0].codes.every(c=>!c.startsWith("A")),"no class: front rows stay out");
+  assert.equal(layout(back,show,2,"",["royal"]).suggestions.length,0);
+  assert.equal(layout(back,show,2,"",["vip"]).seats.length,chairs.length,"the map keeps every seat");
+});
+test("price guide lists current prices per branch and class from selling shows only",()=>{
+  const show=(venue,pricing,extra={})=>({...sample,venueId:venueIds[venue],pricing,...extra});
+  const guide=priceGuide([
+    show(0,[{category:"premium",price:40000},{category:"vip",price:90000}]),
+    show(0,[{category:"premium",price:80000}]),
+    show(0,[{category:"premium",price:99000}],{status:"Cancelled"}),
+    show(1,[{category:"regular",price:40000},{category:"VIP",price:1}]),
+    show(1,[{category:"regular",price:35000}],{ownerOrgId:"other"}),
+    {...sample,venueId:"elsewhere",pricing:[{category:"premium",price:1}]}
+  ]);
+  assert.deepEqual(guide,[{branch:0,category:"premium",min:40000,max:80000},{branch:0,category:"vip",min:90000,max:90000},
+    {branch:1,category:"regular",min:40000,max:40000}]);
+  assert.deepEqual(priceGuide("busy"),[]);
+});
 test("browser keeps the matching receipt only after accepting the notification",async()=>{
   const {runInNewContext}=await import("node:vm");
   const handlers={},order=[],stored=new Map();
@@ -465,6 +491,16 @@ test("armed auto-booking matches only bookable shows within the approved limits"
   assert.deepEqual(armed.matches(shows,{...a,days:[0]},now),[],"no Sunday shows");
   assert.deepEqual(armed.matches(shows,{...a,days:[4],maxPrice:2000},now).map(s=>s.id.slice(-1)),["3"],"17 Dec is a Thursday");
   assert.deepEqual(armed.matches("busy",a,now),[]);
+  // A chosen class must be on sale within the price. Other classes do not count.
+  const classy=[show(1,"2026-12-18","10:30",{pricing:[{category:"premium",price:40000},{category:"vip",price:90000}]})];
+  assert.equal(armed.matches(classy,{...a,classes:["vip"]},now).length,0,"VIP costs more than the limit");
+  assert.equal(armed.matches(classy,{...a,classes:["vip"],maxPrice:900},now).length,1);
+  assert.equal(armed.matches(classy,{...a,classes:["royal"],maxPrice:2000},now).length,0);
+  assert.ok(armed.valid({...a,classes:["vip","semi-recliner"]}));
+  for(const classes of [["VIP"],["vip","vip"],"vip"])assert.ok(!armed.valid({...a,classes}));
+  assert.ok(armed.allowed({price:900,category:"vip"},{...a,classes:["vip"],maxPrice:900}));
+  assert.ok(!armed.allowed({price:450,category:"premium"},{...a,classes:["vip"],maxPrice:900}));
+  assert.ok(!armed.allowed({price:950,category:"vip"},{...a,classes:["vip"],maxPrice:900}));
 });
 
 import {schedule} from "./recovery.mjs";
@@ -654,7 +690,10 @@ test("weekday filter waits for a matching day and an alert can repeat only for n
   assert.equal(alerted("weekday").alerted,null);
   assert.ok(alerted("again").alerted&&alerted("once").alerted);
   assert.equal(chats.length,2);
-  assert.match(chats[0].text,/Suggested seats: B2 B3 · Premium · BDT 1,000 \(2 tickets, before fees\)/);
+  assert.match(chats[0].text,/^Sample · tickets are open\nCinema: Shimanto Shambhar\nDate: Thu, 1 Jan\nShowtime: 1:10 PM 2D\nTickets: 2\n/);
+  assert.match(chats[0].text,/\nSeats: B2, B3 · Premium\nPrice: BDT 500 each · BDT 1,000 total for 2, before fees\n/);
+  assert.match(chats[0].text,/Book B2 B3 on Star Cineplex\. Opens this show's seat map; tap those seats, then pay:\nhttps:\/\/starcineplex\.com\/shows\//);
+  assert.equal(chats[0].reply_markup.inline_keyboard[0][0].text,"Book B2 B3 on Star Cineplex");
   assert.equal(chats[0].reply_markup.inline_keyboard[1][0].text,"Review seats in ShowBell");
   listed=[priced,later];
   await tick(D1,env);
@@ -668,12 +707,37 @@ test("weekday filter waits for a matching day and an alert can repeat only for n
   assert.equal(chats.length,3);
   const more=chats.at(-1);
   assert.equal(more.chat_id,"123");
-  assert.match(more.text,/^New matching shows/);
+  assert.match(more.text,/^New shows for Sample\nCinema: /);
   assert.equal(more.reply_markup.inline_keyboard[0][0].url,"https://starcineplex.com/shows/"+later.id+"/seats");
   assert.equal(alerted("once").notified,once);
   t.mock.timers.tick(601000);
   await tick(D1,env);
   assert.equal(chats.length,3);
+});
+test("an alert names seats in the chosen class and links the show those seats are in",async t=>{
+  const {db,D1}=database(t);
+  const vip={...priced,pricing:[{category:"premium",price:50000},{category:"vip",price:90000}]};
+  const second={...priced,id:"33333333-1234-1234-4444-123456789077",venueId:venueIds[0]};
+  db.prepare("INSERT INTO alerts(device,started,watch) VALUES('vip',1,?),('royal',1,?)").run(
+    JSON.stringify({...watch,branches:[0,1],classes:["vip"]}),JSON.stringify({...watch,branches:[0,1],classes:["royal"]}));
+  db.exec("INSERT INTO channels(device,kind,destination,confirmed,expires,optout) VALUES('vip','telegram','1',1,unixepoch()+900,'x'),('royal','telegram','2',1,unixepoch()+900,'y')");
+  const chats=[];
+  t.mock.method(globalThis,"fetch",async(url,options)=>{
+    if(url.includes("api.telegram.org")){chats.push(JSON.parse(options.body));return Response.json({ok:true,result:{}})}
+    // Only the second listed show has VIP seats in its map.
+    if(url.endsWith("/availability")){
+      const id=url.split("/").at(-2);
+      return Response.json({showId:id,seats:chairs.map(s=>id===vip.id&&s.row==="C"?{...s,category:"vip"}:s)});
+    }
+    if(url.includes("/inventory/"))return Response.json([second,vip]);
+    return Response.json([]);
+  });
+  await tick(D1,{DB:D1,TELEGRAM_BOT_TOKEN:"fake"});
+  const sent=Object.fromEntries(chats.map(c=>[c.chat_id,c]));
+  assert.match(sent[1].text,/\nSeats: C\d, C\d · VIP\nPrice: BDT 900 each · BDT 1,800 total for 2, before fees\n/);
+  assert.match(sent[1].text,/\n\nOther matching shows:\nBashundhara City Shopping Mall · 1 Jan, 1:10 PM 2D\n/,"the other listed show is still named");
+  assert.equal(sent[1].reply_markup.inline_keyboard[0][0].url,"https://starcineplex.com/shows/"+vip.id+"/seats");
+  assert.match(sent[2].text,/No Royal seats together in the shows checked\. Other classes may be open\./);
 });
 test("watch and preference requests validate days and match shows already on sale",async t=>{
   const {db,D1}=database(t);
@@ -689,6 +753,7 @@ test("watch and preference requests validate days and match shows already on sal
   const base={film:"live",branches:[1],count:2};
   for(const days of [[7],[1,1],"5",[1.5]])assert.equal((await visit("watch",{...base,days})).status,400);
   assert.equal((await visit("watch",{...base,again:"yes"})).status,400);
+  for(const classes of [["VIP"],["vip","vip"],"vip",[1]])assert.equal((await visit("watch",{...base,classes})).status,400);
   const other=(friday(sample)+3)%7;
   assert.equal((await visit("watch",{...base,days:[other]})).status,200);
   await Promise.all(pending.splice(0));
@@ -698,9 +763,11 @@ test("watch and preference requests validate days and match shows already on sal
   assert.equal(state.alerted,null);
   assert.equal(state.status,"Watching for matching shows.");
   assert.ok(state.updated);
-  assert.equal((await visit("preferences",{zone:"back-center",period:"any",days:[other,friday(sample)],again:false})).status,200);
+  assert.deepEqual(state.classes,[]);
+  assert.equal((await visit("preferences",{zone:"back-center",period:"any",days:[other,friday(sample)],again:false,classes:["semi-recliner","vip"]})).status,200);
   await Promise.all(pending.splice(0));
   state=await (await visit("status")).json();
+  assert.deepEqual(state.classes,["semi-recliner","vip"]);
   assert.ok(state.alerted);
   assert.equal(state.shows[0].id,sample.id);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM alerts").get().n,1);

@@ -1,4 +1,4 @@
-import {movies,locations} from "./cinema.mjs";
+import {movies,locations,classLabel} from "./cinema.mjs";
 import {emailTemplate} from "./email.mjs";
 import {feedbackDue,feedbackSent,cleanupFeedback} from "./feedback.mjs";
 const origin="https://showbell.pages.dev";
@@ -87,12 +87,27 @@ export async function notifyRecovery(db,job,state,env){
   if(queued&&env?.TELEGRAM_BOT_TOKEN)await flushTelegram(env);
 }
 const showLine=s=>s.branch+" · "+s.day+", "+s.label;
+const weekdays=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+const dayOf=s=>(Number.isInteger(s.weekday)?weekdays[s.weekday]+", ":"")+s.day;
+const bdt=paisa=>"BDT "+(paisa/100).toLocaleString("en-US");
+// Seats, class and price of a suggested group. Older alerts only kept the label.
+export function seatInfo(pick,count){
+  if(!pick?.codes?.length)return null;
+  const parts=pick.label.split(" | ").filter(p=>p!=="SPLIT");
+  const className=pick.category?classLabel(pick.category):parts[1]||"";
+  const each=Number.isSafeInteger(pick.price)?bdt(pick.price):"";
+  const total=Number.isSafeInteger(pick.price)?bdt(pick.price*count):parts[2]||"";
+  return {codes:pick.codes,className,split:!!pick.split,
+    price:(each?each+" each · ":"")+total+" total"+(count>1?" for "+count:"")+", before fees"};
+}
 // Suggest seats from the latest map: the first show's best group, or the best group in the alert.
-function seatLine(show,hits,count){
+function seatLine(show,hits,count,classes=[]){
   const own=hits.find(h=>h.id===show?.id)?.pick;
   if(own)return "Suggested seats: "+own.label.replaceAll(" | "," · ")+" ("+count+(count===1?" ticket":" tickets")+", before fees)";
   const best=hits.find(h=>h.recommended&&h.pick);
-  return best?"Best seats: "+showLine(best)+" · "+best.pick.label.replaceAll(" | "," · "):"";
+  if(best)return "Best seats: "+showLine(best)+" · "+best.pick.label.replaceAll(" | "," · ");
+  // Seats were compared, and none in the chosen class fit the group.
+  return classes.length&&hits[0]?.compared?"No "+classes.map(classLabel).join(" or ")+" seats together in the shows checked. Other classes may be open.":"";
 }
 async function claim(db,kind,count){
   if(!count)return [];
@@ -121,37 +136,50 @@ async function claim(db,kind,count){
       const title=JSON.parse(m.watch).title.replace(/[\r\n]/g," ").slice(0,100);
       const seats=JSON.parse(plan.choice).map(c=>c.seatId).join(", ");
       subject="ShowBell · "+(event==="ready"?"Booking page responding":"Seat availability changed");
-      body=title+"\n"+(event==="ready"?"Booking page responded at the last check. Recheck "+seats+".":"Availability or price changed. Review nearby seats.")+
-        " No seats held.\n"+origin+"/?show="+plan.show_id;
-      if(event==="ready")body+="\n"+(booking="https://starcineplex.com/shows/"+plan.show_id+"/seats");
+      body=title+"\nYour seats: "+seats+"\n"+(event==="ready"?"Booking page responded at the last check. Recheck your seats.":"Availability or price changed. Review nearby seats.")+
+        " No seats held.\n\nReview your seats in ShowBell. Opens your seat plan:\n"+origin+"/?show="+plan.show_id;
+      if(event==="ready")body+="\n\nOpen this show's seat map on Star Cineplex:\n"+(booking="https://starcineplex.com/shows/"+plan.show_id+"/seats");
       details={title,seats,review:origin+"/?show="+plan.show_id};
     }else if(event==="release"||event==="trial"||event==="more"){
       const hits=JSON.parse(m.hits||"[]");
       const listed=event==="more"?JSON.parse(m.fresh||"[]").map(s=>hits.find(h=>h.id===s.id)||s):hits;
-      const show=listed[0];
       const watch=JSON.parse(m.watch);
       const title=watch.title.replace(/[\r\n]/g," ").slice(0,100);
       const trial=event==="trial",more=event==="more";
-      subject="ShowBell · "+(trial?"TEST · ":more?"New shows · ":"")+title+(more?"":" tickets");
-      body=(trial?"TEST · Live schedule check\n":more?"New matching shows\n":"")+title+"\n"+(show?showLine(show):"A matching show was listed.");
-      const pick=!trial&&seatLine(show,hits,watch.count);
-      if(pick)body+="\n"+pick;
-      if(!trial&&more&&listed.length>1)body+="\n"+listed.slice(1,3).map(showLine).join("\n");
-      const extra=trial?0:listed.length-(more?3:1);
-      if(extra>0)body+="\n+"+extra+" more matching show"+(extra===1?"":"s");
+      // Lead with the show the suggested seats came from, so the booking link opens those seats.
+      const show=!more&&listed.find(h=>h.recommended&&h.pick)||listed[0];
+      subject="ShowBell · "+(trial?"TEST · ":more?"New shows · ":"")+title+(more?"":" tickets")+
+        (show&&!trial?" · "+show.branch+", "+show.day:"");
+      // Every detail on its own line, and every link says what it opens.
+      const seat=!trial&&seatInfo(hits.find(h=>h.id===show?.id)?.pick,watch.count);
+      const note=!trial&&!seat&&seatLine(show,hits,watch.count,watch.classes);
+      const lines=[trial?"TEST · Live schedule check":"",(more?"New shows for ":"")+title+(more||trial?"":" · tickets are open")];
+      if(show)lines.push("Cinema: "+show.branch,"Date: "+dayOf(show),"Showtime: "+show.label,"Tickets: "+watch.count);
+      else lines.push("A matching show was listed.");
+      if(seat)lines.push("Seats: "+seat.codes.join(", ")+(seat.className?" · "+seat.className:"")+(seat.split?" (not all together)":""),"Price: "+seat.price);
+      else if(note)lines.push(note);
+      body=lines.filter(Boolean).join("\n");
       if(!trial&&/^[a-f0-9-]{36}$/.test(show?.id)){
         booking="https://starcineplex.com/shows/"+show.id+"/seats";
-        body+="\nBook this show on Star Cineplex\n"+booking;
+        body+="\n\n"+(seat?"Book "+seat.codes.join(" ")+" on Star Cineplex. Opens this show's seat map; tap those seats, then pay:":
+          "Book this show on Star Cineplex. Opens its seat map:")+"\n"+booking;
       }
       const review=booking&&watch.film?origin+"/?now=1&film="+encodeURIComponent(watch.film)+
         "&count="+watch.count+"&branches="+watch.branches.join(",")+"&seat="+show.id:origin+"/?suggested=1";
-      details={title,show,count:watch.count,review,seats:pick?pick.replace(/^Suggested seats: /,""):undefined};
-      body+=trial?"\nYour regular alert is unchanged. No seats held.":"\nAvailability can change. No seats are held.\nReview seats in ShowBell\n"+review;
+      const others=trial?[]:listed.filter(s=>s!==show);
+      details={title,show:show&&{...show,day:dayOf(show)},count:watch.count,review,seat,note:note||undefined,
+        others:others.slice(0,2).map(showLine),extra:Math.max(0,others.length-2)};
+      if(!trial)body+="\n\nReview these seats in ShowBell. Opens the same show with the seats outlined:\n"+review;
+      if(others.length)body+="\n\nOther matching shows:\n"+others.slice(0,2).map(showLine).join("\n")+
+        (others.length>2?"\n+"+(others.length-2)+" more":"");
+      body+=trial?"\n\nYour regular alert is unchanged. No seats held.":"\n\nAvailability can change. No seats are held.";
       if(!trial)link=review;
+      if(seat)details.bookLabel="Book "+seat.codes.join(" ")+" on Star Cineplex";
     }
+    if(kind==="email"&&(event==="verify"||event==="test"))body+="\n\nNot in your inbox? Mark this email Not spam and add this sender to your contacts so ticket alerts arrive on time.";
     if(event!=="verify")body+=kind==="email"?"\n\nStop these alerts\n"+origin+"/#unsubscribe="+m.optout:"\n\nSend /stop to disconnect.";
     const htmlBody=kind==="email"?emailTemplate(event,{...details,booking,optout:m.optout}):undefined;
-    jobs.push({id,to,subject,body,event,htmlBody,...(kind==="telegram"&&booking?{booking,review:link}:{})});
+    jobs.push({id,to,subject,body,event,htmlBody,...(kind==="telegram"&&booking?{booking,review:link,bookLabel:details.bookLabel}:{})});
   }
   return jobs;
 }
@@ -200,7 +228,7 @@ export async function flushTelegram(env,{limit=8,pace=ms=>new Promise(r=>setTime
     const began=Date.now();
     await Promise.all(jobs.slice(i,i+4).map(async job=>{
       if(wait)return finish(env.DB,job.id,"telegram",false,{retryAfter:wait});
-      const buttons=job.booking?[[{text:"Book on Star Cineplex",url:job.booking}],
+      const buttons=job.booking?[[{text:job.bookLabel||"Book on Star Cineplex",url:job.booking}],
         ...(job.review?[[{text:"Review seats in ShowBell",url:job.review}]]:[])]:null;
       const result=await sendTelegram(env,{chat_id:job.to,text:job.body,
         reply_markup:buttons?{inline_keyboard:buttons}:undefined,link_preview_options:{is_disabled:true}});
