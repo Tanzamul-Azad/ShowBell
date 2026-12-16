@@ -24,13 +24,19 @@ test("avoid front and prefer adjacent over split",()=>{
   assert.match(rank(seats,2,{premium:45000})[0],/^C1 C2 .*900$/);
   assert.match(rank(seats.slice(0,6),2,{premium:45000})[0],/^SPLIT/);
 });
+const migrations=["schema.sql","push.sql","devices.sql","plans.sql","channels.sql","recovery.sql","trial.sql","scale.sql","feedback.sql"];
 function database(t){
   const db=new DatabaseSync(":memory:");
   t.after(()=>db.close());
-  for(const file of ["schema.sql","push.sql","devices.sql","plans.sql","channels.sql","recovery.sql","trial.sql"])db.exec(readFileSync(file,"utf8"));
+  for(const file of migrations)db.exec(readFileSync(file,"utf8"));
   const D1={prepare(sql){
     const stmt=db.prepare(sql);let values=[];
     return {bind(...v){values=v;return this},first(){return stmt.get(...values)},all(){return {results:stmt.all(...values)}},run(){return {meta:stmt.run(...values)}}};
+  },batch(list){
+    // D1 runs a batch as one transaction.
+    db.exec("BEGIN");
+    try{const results=list.map(s=>s.run());db.exec("COMMIT");return results}
+    catch(e){db.exec("ROLLBACK");throw e}
   }};
   return {db,D1};
 }
@@ -386,6 +392,53 @@ test("Apps Script names the sender ShowBell, deduplicates lost ACKs and rejects 
   assert.deepEqual(acks.map(a=>a.ok),[true,false,true,false]);
 });
 
+test("feedback is limited per browser and mailed to the sender's own account as one digest",async t=>{
+  const {db,visit,mail}=await harness(t);
+  const sender=data=>visit("mail-worker",{remaining:50,acks:[],...data},{Authorization:"Bearer "+"2".repeat(64)});
+  assert.equal((await visit("feedback",{topic:"alert",message:"  "})).status,400);
+  assert.equal((await visit("feedback",{topic:"alert",message:"x".repeat(1001)})).status,400);
+  assert.equal((await visit("feedback",{topic:"alert",message:"Telegram alert came late\r\nবাংলা ঠিক আছে",contact:"me@example.org",film:"sample"})).status,200);
+  for(let i=0;i<4;i++)assert.equal((await visit("feedback",{topic:"bogus",message:"note "+i})).status,200);
+  assert.equal((await visit("feedback",{message:"sixth"})).status,429);
+  const first=db.prepare("SELECT * FROM feedback WHERE topic='alert'").get();
+  assert.equal(first.message,"Telegram alert came late\nবাংলা ঠিক আছে");
+  assert.match(first.context,/Viewing sample \| No email or Telegram/);
+  assert.equal(db.prepare("SELECT count(*) n FROM feedback WHERE topic='other'").get().n,4);
+  // Fresh notes wait so one email covers several.
+  assert.deepEqual((await mail()).feedback,[]);
+  db.exec("UPDATE feedback SET created=created-601");
+  assert.deepEqual((await (await sender({remaining:15})).json()).feedback,[],"alert emails keep the last of the quota");
+  const batch=(await mail()).feedback;
+  assert.equal(batch.length,5);
+  assert.equal(batch[0].topic,"Alert late or missing");
+  assert.deepEqual((await mail()).feedback,[],"handed-out notes are leased");
+  await sender({feedbackAcks:batch.map(f=>f.id)});
+  assert.equal(db.prepare("SELECT count(*) n FROM feedback WHERE sent IS NOT NULL").get().n,5);
+  db.exec("UPDATE feedback SET due=0");
+  assert.deepEqual((await mail()).feedback,[]);
+});
+test("Apps Script mails feedback to its own account and acknowledges it",()=>{
+  const sent=[],props=new Map([["secret","a".repeat(64)]]),posted=[];
+  const note={id:"6f1f8a52-1111-4222-8333-123456789abc",created:1797436000,topic:"Seat map or booking",message:"Map was slow",contact:"fan@example.org",context:"Android · Chrome"};
+  runInNewContext(readFileSync("ShowBell.gs","utf8")+"\nsendShowBell()",{
+    LockService:{getScriptLock:()=>({tryLock:()=>true,releaseLock(){}})},
+    MailApp:{getRemainingDailyQuota:()=>100,sendEmail:m=>sent.push(m)},
+    Session:{getEffectiveUser:()=>({getEmail:()=>"owner@example.org"})},
+    Utilities:{formatDate:()=>"16 Dec, 9:46 PM"},
+    PropertiesService:{getScriptProperties:()=>({getProperty:k=>props.get(k),setProperty:(k,v)=>props.set(k,v)})},
+    UrlFetchApp:{fetch:(url,opts)=>{
+      posted.push(JSON.parse(opts.payload));
+      return {getResponseCode:()=>200,getContentText:()=>JSON.stringify({jobs:[],feedback:posted.length===1?[note]:[]})};
+    }}
+  });
+  assert.equal(sent.length,1);
+  assert.equal(sent[0].to,"owner@example.org");
+  assert.equal(sent[0].replyTo,"fan@example.org");
+  assert.equal(sent[0].subject,"ShowBell feedback (1)");
+  assert.match(sent[0].body,/Seat map or booking\nMap was slow\nContact: fan@example.org\nContext: Android · Chrome/);
+  assert.deepEqual(posted[1].feedbackAcks,[note.id]);
+});
+
 import {schedule} from "./recovery.mjs";
 test("one early retry after a brief 503, no polling burst on persistent failures",async t=>{
   const {D1,db}=database(t);
@@ -510,4 +563,159 @@ test("live trial waits for cron, matches the saved preferences once and preserve
   assert.match(jobs[1].htmlBody,/This was a test/);
   assert.doesNotMatch(jobs[1].htmlBody,/starcineplex\.com\/shows/);
   assert.ok(!jobs[1].body.includes("suggested=1"));
+});
+
+// Scale, day filters, later alerts and Telegram delivery.
+import {fanOut,deliverBatch} from "./worker.mjs";
+function counted(D1){
+  const log={writes:0,reads:0};
+  return {log,D1:{...D1,prepare(sql){
+    const s=D1.prepare(sql);
+    return {bind(...v){s.bind(...v);return this},first:()=>{log.reads++;return s.first()},all:()=>{log.reads++;return s.all()},
+      run:()=>{if(/^\s*(UPDATE|INSERT|DELETE)\s+(OR \w+ )?(INTO )?alerts\b/i.test(sql))log.writes++;return s.run()}};
+  }}};
+}
+const friday=s=>new Date(s.date+"T00:00:00Z").getUTCDay();
+const priced={...sample,pricing:[{category:"premium",price:50000}]};
+test("hundreds of watches are alerted in one check with one schedule request and no idle writes",async t=>{
+  const {db,D1:base}=database(t);
+  const {D1,log}=counted(base);
+  const insert=db.prepare("INSERT INTO alerts(device,started,watch,subscription) VALUES(?,1,?,NULL)");
+  for(let i=0;i<250;i++)insert.run("d"+i,JSON.stringify({...watch,count:1+(i%3)}));
+  let selling=false,requests=0;
+  t.mock.method(globalThis,"fetch",async url=>{
+    if(url.includes("/inventory/api/shows?")){requests++;return Response.json(selling?[priced]:[])}
+    if(url.endsWith("/availability"))return Response.json({showId:sample.id,seats:chairs});
+    return Response.json([]);
+  });
+  await tick(D1);
+  assert.equal(requests,1);
+  const before=log.writes;
+  await tick(D1);await tick(D1);
+  // Before release each check writes only the film's status row.
+  assert.equal(log.writes,before);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM alerts WHERE alerted IS NOT NULL").get().n,0);
+  selling=true;
+  await tick(D1);
+  assert.equal(requests,4);
+  // sample has two seats: one- and two-ticket watches match, three-ticket ones do not.
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM alerts WHERE alerted IS NOT NULL").get().n,167);
+  const hits=JSON.parse(db.prepare("SELECT hits FROM alerts WHERE device='d1'").get().hits);
+  assert.match(hits[0].pick.label,/^B2 B3 \| Premium/);
+  const writes=log.writes;
+  await tick(D1);
+  assert.equal(log.writes,writes);
+});
+test("weekday filter waits for a matching day and an alert can repeat only for new shows",async t=>{
+  const {db,D1}=database(t);
+  const day=friday(sample),other=(day+1)%7;
+  const later={...priced,id:"33333333-1234-1234-4444-123456789099",date:"2099-01-02"};
+  db.prepare("INSERT INTO alerts(device,started,watch) VALUES('weekday',1,?),('again',1,?),('once',1,?)").run(
+    JSON.stringify({...watch,days:[(day+1)%7]}),JSON.stringify({...watch,again:true}),JSON.stringify(watch));
+  db.exec("INSERT INTO channels(device,kind,destination,confirmed,expires,optout) VALUES('again','telegram','123',1,unixepoch()+900,'x'),('once','telegram','456',1,unixepoch()+900,'y')");
+  let listed=[priced];const chats=[];
+  t.mock.method(globalThis,"fetch",async(url,options)=>{
+    if(url.includes("api.telegram.org")){chats.push(JSON.parse(options.body));return Response.json({ok:true,result:{}})}
+    if(url.endsWith("/availability"))return Response.json({showId:url.split("/").at(-2),seats:chairs});
+    if(url.includes("/inventory/"))return Response.json(listed);
+    return Response.json([]);
+  });
+  const env={DB:D1,TELEGRAM_BOT_TOKEN:"fake"};
+  const alerted=device=>db.prepare("SELECT alerted,notified FROM alerts WHERE device=?").get(device);
+  await tick(D1,env);
+  assert.equal(alerted("weekday").alerted,null);
+  assert.ok(alerted("again").alerted&&alerted("once").alerted);
+  assert.equal(chats.length,2);
+  assert.match(chats[0].text,/Suggested seats: B2 B3 · Premium · BDT 1,000 \(2 tickets, before fees\)/);
+  assert.equal(chats[0].reply_markup.inline_keyboard[1][0].text,"Review seats in ShowBell");
+  listed=[priced,later];
+  await tick(D1,env);
+  assert.equal(friday(later),other);
+  assert.ok(alerted("weekday").alerted);
+  // A new show within ten minutes of the last alert waits.
+  assert.equal(chats.length,2);
+  t.mock.timers.enable({apis:["Date"],now:Date.now()+601000});
+  const once=alerted("once").notified;
+  await tick(D1,env);
+  assert.equal(chats.length,3);
+  const more=chats.at(-1);
+  assert.equal(more.chat_id,"123");
+  assert.match(more.text,/^New matching shows/);
+  assert.equal(more.reply_markup.inline_keyboard[0][0].url,"https://starcineplex.com/shows/"+later.id+"/seats");
+  assert.equal(alerted("once").notified,once);
+  t.mock.timers.tick(601000);
+  await tick(D1,env);
+  assert.equal(chats.length,3);
+});
+test("watch and preference requests validate days and match shows already on sale",async t=>{
+  const {db,D1}=database(t);
+  const origin="https://showbell.pages.dev",cookie="__Host-sbdevice="+"7".repeat(64),pending=[],film="dded1001-0000-0000-0000-000000000007";
+  const visit=(path,data)=>worker.fetch(new Request(origin+"/api/"+path,{headers:{origin,cookie,"X-Ticket-Desk":"1"},
+    method:data?"POST":"GET",body:JSON.stringify(data)}),{DB:D1},{waitUntil:p=>pending.push(p)});
+  t.mock.method(globalThis,"fetch",async url=>{
+    if(url.includes("/movies?"))return Response.json([{id:film,slug:"live",title:{en:"Live"},isNowShowing:true}]);
+    if(url.endsWith("/availability"))return Response.json({showId:sample.id,seats:chairs});
+    if(url.includes("/inventory/"))return Response.json([{...priced,movieId:film}]);
+    return Response.json([]);
+  });
+  const base={film:"live",branches:[1],count:2};
+  for(const days of [[7],[1,1],"5",[1.5]])assert.equal((await visit("watch",{...base,days})).status,400);
+  assert.equal((await visit("watch",{...base,again:"yes"})).status,400);
+  const other=(friday(sample)+3)%7;
+  assert.equal((await visit("watch",{...base,days:[other]})).status,200);
+  await Promise.all(pending.splice(0));
+  let state=await (await visit("status")).json();
+  assert.deepEqual(state.days,[other]);
+  assert.equal(state.again,true);
+  assert.equal(state.alerted,null);
+  assert.equal(state.status,"Watching for matching shows.");
+  assert.ok(state.updated);
+  assert.equal((await visit("preferences",{zone:"back-center",period:"any",days:[other,friday(sample)],again:false})).status,200);
+  await Promise.all(pending.splice(0));
+  state=await (await visit("status")).json();
+  assert.ok(state.alerted);
+  assert.equal(state.shows[0].id,sample.id);
+  assert.equal(db.prepare("SELECT COUNT(*) n FROM alerts").get().n,1);
+});
+test("Telegram waits after 429, gives up on a blocked chat and paces each batch",async t=>{
+  const {db,D1}=database(t);
+  const env={DB:D1,TELEGRAM_BOT_TOKEN:"fake"};
+  db.prepare("INSERT INTO alerts(device,started,watch,hits,alerted,notified) VALUES('owner',1,?,?,unixepoch(),unixepoch())").run(JSON.stringify(watch),JSON.stringify(eligible([sample],watch)));
+  const add=db.prepare("INSERT INTO channel_messages(id,device,kind,started,event,body,due,expires) VALUES(?,'owner','telegram',1,'release','',unixepoch(),unixepoch()+900)");
+  db.exec("INSERT INTO channels(device,kind,destination,confirmed,expires,optout) VALUES('owner','telegram','42',1,unixepoch()+900,'z')");
+  for(let i=0;i<9;i++)add.run("m"+i);
+  let calls=0;const paced=[];
+  t.mock.method(globalThis,"fetch",async()=>{
+    calls++;
+    if(calls===1)return Response.json({ok:false,description:"Forbidden: bot was blocked by the user"},{status:403});
+    if(calls===6)return Response.json({ok:false,parameters:{retry_after:30}},{status:429});
+    return Response.json({ok:true,result:{}});
+  });
+  assert.equal(await flushTelegram(env,{limit:9,pace:async ms=>paced.push(ms)}),9);
+  assert.equal(paced.length,2);
+  const rows=db.prepare("SELECT result,due-unixepoch() wait,attempts FROM channel_messages ORDER BY id").all();
+  assert.equal(rows.filter(r=>r.result==="failed").length,1);
+  // Requests already in flight finish. The 429 and the next batch wait 30 seconds without losing an attempt.
+  assert.equal(rows.filter(r=>r.result==="sent").length,6);
+  const waiting=rows.filter(r=>r.result===null);
+  assert.equal(waiting.length,2);
+  assert.ok(waiting.every(r=>r.wait>=29&&r.attempts===0));
+  assert.equal(calls,8);
+});
+test("fan-out spreads a large release over parallel deliveries and stops when nothing is left",async t=>{
+  const {db,D1}=database(t);
+  db.exec("INSERT INTO channels(device,kind,destination,confirmed,expires,optout) VALUES('owner','telegram','42',1,unixepoch()+900,'z')");
+  db.prepare("INSERT INTO alerts(device,started,watch,hits,alerted,notified) VALUES('owner',1,?,'[]',unixepoch(),unixepoch())").run(JSON.stringify(watch));
+  const add=db.prepare("INSERT INTO channel_messages(id,device,kind,started,event,body,due,expires) VALUES(?,'owner','telegram',1,'release','',unixepoch(),unixepoch()+900)");
+  for(let i=0;i<130;i++)add.run("m"+i);
+  let sent=0,runs=0;
+  t.mock.method(globalThis,"fetch",async()=>{sent++;return Response.json({ok:true,result:{}})});
+  const env={DB:D1,TELEGRAM_BOT_TOKEN:"fake"};
+  const target={run:()=>{runs++;return deliverBatch(env,20,async()=>{})}};
+  assert.equal(await fanOut(env,target),130);
+  assert.equal(sent,130);
+  assert.equal(runs,8);
+  assert.equal(await fanOut(env,target),0);
+  assert.equal(runs,8);
+  assert.equal(await fanOut(env,undefined),0);
 });

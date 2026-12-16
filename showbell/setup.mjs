@@ -6,12 +6,16 @@ process.chdir(fileURLToPath(new URL(".",import.meta.url)));
 const old=existsSync("wrangler.jsonc")?JSON.parse(readFileSync("wrangler.jsonc","utf8")):{};
 const id=process.argv[2]||old.d1_databases?.[0]?.database_id||"00000000-0000-0000-0000-000000000000";
 if(!/^[a-f0-9-]{36}$/.test(id))throw Error("Invalid D1 ID");
+// SELF lets one scheduled run spread a large release over parallel deliveries.
+// Set SHOWBELL_FANOUT=0 for the very first deploy on a new account, then deploy again without it.
+const fanout=process.env.SHOWBELL_FANOUT!=="0";
 writeFileSync("wrangler.jsonc",JSON.stringify({
-  name:"showbell",main:"worker.mjs",compatibility_date:"2026-10-01",
+  name:"showbell",main:"entry.mjs",compatibility_date:"2026-10-01",
   workers_dev:false,preview_urls:false,
   assets:{directory:"./public",binding:"ASSETS",run_worker_first:true,html_handling:"none"},
   triggers:{crons:["* * * * *"]},
   d1_databases:[{binding:"DB",database_name:"showbell-watches",database_id:id}],
+  ...(fanout?{services:[{binding:"SELF",service:"showbell",entrypoint:"Deliver"}]}:{}),
   observability:{enabled:false}
 },null,2));
 mkdirSync("public/assets",{recursive:true});

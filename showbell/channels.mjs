@@ -1,5 +1,6 @@
 import {movies,locations} from "./cinema.mjs";
 import {emailTemplate} from "./email.mjs";
+import {feedbackDue,feedbackSent,cleanupFeedback} from "./feedback.mjs";
 const origin="https://showbell.pages.dev";
 const now=()=>Math.floor(Date.now()/1000);
 const key=()=>crypto.randomUUID().replaceAll("-","");
@@ -13,7 +14,7 @@ export async function hash(value){
   const bytes=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(value));
   return Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,"0")).join("");
 }
-async function limit(db,name,n,seconds){
+export async function limit(db,name,n,seconds){
   const t=now();
   return run(db,"INSERT INTO channel_limits(key,n,expires) VALUES(?,1,?) ON CONFLICT(key) DO UPDATE SET n=CASE WHEN expires<=? THEN 1 ELSE n+1 END,expires=CASE WHEN expires<=? THEN excluded.expires ELSE expires END WHERE expires<=? OR n<?",
     name,t+seconds,t,t,t,n);
@@ -85,14 +86,27 @@ export async function notifyRecovery(db,job,state,env){
     job.token,job.started,state,job.token,t,Math.min(t+180,job.expires),job.device,t,job.device,job.token,state);
   if(queued&&env?.TELEGRAM_BOT_TOKEN)await flushTelegram(env);
 }
+const showLine=s=>s.branch+" · "+s.day+", "+s.label;
+// Suggest seats from the latest map: the first show's best group, or the best group in the alert.
+function seatLine(show,hits,count){
+  const own=hits.find(h=>h.id===show?.id)?.pick;
+  if(own)return "Suggested seats: "+own.label.replaceAll(" | "," · ")+" ("+count+(count===1?" ticket":" tickets")+", before fees)";
+  const best=hits.find(h=>h.recommended&&h.pick);
+  return best?"Best seats: "+showLine(best)+" · "+best.pick.label.replaceAll(" | "," · "):"";
+}
 async function claim(db,kind,count){
   if(!count)return [];
   const t=now();
-  const {results}=await stmt(db,"SELECT m.*,c.destination,c.optout,a.watch,a.hits FROM channel_messages m JOIN channels c USING(device,kind) LEFT JOIN alerts a ON a.device=CASE WHEN m.event='trial' THEN 'trial:'||m.device ELSE m.device END WHERE m.kind=? AND m.due<=? AND m.expires>? AND c.expires>? AND (m.event='verify' AND c.deadline>? OR c.confirmed IS NOT NULL AND m.event!='verify') AND (m.started IS NULL OR m.started=a.started AND a.alerted IS NOT NULL) ORDER BY m.event='release' DESC,m.due LIMIT ?",kind,t,t,t,t,count).all();
+  const from="FROM channel_messages m JOIN channels c USING(device,kind) LEFT JOIN alerts a ON a.device=CASE WHEN m.event='trial' THEN 'trial:'||m.device ELSE m.device END";
+  // One statement claims the batch, so parallel senders never pick the same messages.
+  const token=crypto.randomUUID();
+  await run(db,"UPDATE channel_messages SET due=?,attempts=attempts+1,claim=? WHERE id IN (SELECT m.id "+from+" WHERE m.kind=? AND m.due<=? AND m.expires>? AND c.expires>? AND (m.event='verify' AND c.deadline>? OR c.confirmed IS NOT NULL AND m.event!='verify') AND (m.started IS NULL OR m.started=a.started AND a.alerted IS NOT NULL) ORDER BY m.event IN ('release','more') DESC,m.due LIMIT ?)",
+    t+120,token,kind,t,t,t,t,count);
+  const {results}=await stmt(db,"SELECT m.*,c.destination,c.optout,a.watch,a.hits,a.fresh "+from+" WHERE m.claim=? ORDER BY m.event IN ('release','more') DESC,m.due",token).all();
   const jobs=[];
   for(const m of results){
     const {id,destination:to,event}=m;
-    let subject="ShowBell test alert",body="Your ShowBell alerts are connected. This is a test.",booking;
+    let subject="ShowBell test alert",body="Your ShowBell alerts are connected. This is a test.",booking,link;
     let details={};
     if(event==="verify"){
       subject="Verify your ShowBell email";
@@ -111,41 +125,54 @@ async function claim(db,kind,count){
         " No seats held.\n"+origin+"/?show="+plan.show_id;
       if(event==="ready")body+="\n"+(booking="https://starcineplex.com/shows/"+plan.show_id+"/seats");
       details={title,seats,review:origin+"/?show="+plan.show_id};
-    }else if(event==="release"||event==="trial"){
-      const show=JSON.parse(m.hits||"[]")[0];
+    }else if(event==="release"||event==="trial"||event==="more"){
+      const hits=JSON.parse(m.hits||"[]");
+      const listed=event==="more"?JSON.parse(m.fresh||"[]").map(s=>hits.find(h=>h.id===s.id)||s):hits;
+      const show=listed[0];
       const watch=JSON.parse(m.watch);
       const title=watch.title.replace(/[\r\n]/g," ").slice(0,100);
-      const trial=event==="trial";
-      subject="ShowBell · "+(trial?"TEST · ":"")+title+" tickets";
-      body=(trial?"TEST · Live schedule check\n":"")+title+"\n"+(show?show.branch+" · "+show.day+", "+show.label:"A matching show was listed.");
+      const trial=event==="trial",more=event==="more";
+      subject="ShowBell · "+(trial?"TEST · ":more?"New shows · ":"")+title+(more?"":" tickets");
+      body=(trial?"TEST · Live schedule check\n":more?"New matching shows\n":"")+title+"\n"+(show?showLine(show):"A matching show was listed.");
+      const pick=!trial&&seatLine(show,hits,watch.count);
+      if(pick)body+="\n"+pick;
+      if(!trial&&more&&listed.length>1)body+="\n"+listed.slice(1,3).map(showLine).join("\n");
+      const extra=trial?0:listed.length-(more?3:1);
+      if(extra>0)body+="\n+"+extra+" more matching show"+(extra===1?"":"s");
       if(!trial&&/^[a-f0-9-]{36}$/.test(show?.id)){
         booking="https://starcineplex.com/shows/"+show.id+"/seats";
         body+="\nBook this show on Star Cineplex\n"+booking;
       }
       const review=booking&&watch.film?origin+"/?now=1&film="+encodeURIComponent(watch.film)+
         "&count="+watch.count+"&branches="+watch.branches.join(",")+"&seat="+show.id:origin+"/?suggested=1";
-      details={title,show,count:watch.count,review};
+      details={title,show,count:watch.count,review,seats:pick?pick.replace(/^Suggested seats: /,""):undefined};
       body+=trial?"\nYour regular alert is unchanged. No seats held.":"\nAvailability can change. No seats are held.\nReview seats in ShowBell\n"+review;
+      if(!trial)link=review;
     }
     if(event!=="verify")body+=kind==="email"?"\n\nStop these alerts\n"+origin+"/#unsubscribe="+m.optout:"\n\nSend /stop to disconnect.";
     const htmlBody=kind==="email"?emailTemplate(event,{...details,booking,optout:m.optout}):undefined;
-    if(await run(db,"UPDATE channel_messages SET due=?,attempts=attempts+1 WHERE id=? AND due=? AND attempts=?",t+120,id,m.due,m.attempts))
-      jobs.push({id,to,subject,body,event,htmlBody,...(kind==="telegram"&&booking?{booking}:{})});
+    jobs.push({id,to,subject,body,event,htmlBody,...(kind==="telegram"&&booking?{booking,review:link}:{})});
   }
   return jobs;
 }
-async function finish(db,id,kind,ok){
+async function finish(db,id,kind,ok,{retryAfter=0,permanent=false}={}){
   if(ok)await run(db,"UPDATE channel_messages SET due=NULL,result='sent',body='',expires=CASE WHEN event='trial' THEN ? ELSE expires END WHERE id=? AND kind=?",now()+86400,id,kind);
-  else await run(db,"UPDATE channel_messages SET due=CASE WHEN attempts<4 THEN ? END,result=CASE WHEN attempts>=4 THEN 'failed' END WHERE id=? AND kind=? AND result IS NULL",now()+45,id,kind);
+  // Telegram asked us to slow down: wait as told without using up an attempt.
+  else if(retryAfter)await run(db,"UPDATE channel_messages SET due=?,attempts=max(0,attempts-1) WHERE id=? AND kind=? AND result IS NULL",now()+retryAfter,id,kind);
+  else await run(db,"UPDATE channel_messages SET due=CASE WHEN attempts<4 AND ?=0 THEN ? END,result=CASE WHEN attempts>=4 OR ?=1 THEN 'failed' END WHERE id=? AND kind=? AND result IS NULL",permanent?1:0,now()+45,permanent?1:0,id,kind);
 }
 async function mailWorker(req,db){
   const secret=req.headers.get("Authorization")?.match(/^Bearer ([a-f0-9]{64})$/)?.[1];
   if(!secret||!await first(db,"SELECT id FROM mail_service WHERE id=1 AND fingerprint=?",await hash(secret)))return fail("Unauthorized",403);
-  const {remaining,acks=[]}=await req.json();
-  if(!Number.isSafeInteger(remaining)||remaining<0||!Array.isArray(acks)||acks.length>10)return fail("Invalid batch");
+  const {remaining,acks=[],feedbackAcks=[]}=await req.json();
+  if(!Number.isSafeInteger(remaining)||remaining<0||!Array.isArray(acks)||acks.length>10||!Array.isArray(feedbackAcks)||feedbackAcks.length>25)return fail("Invalid batch");
   for(const a of acks)if(typeof a.id==="string")await finish(db,a.id,"email",a.ok===true);
+  await feedbackSent(db,feedbackAcks);
   await run(db,"UPDATE mail_service SET heartbeat=?,remaining=? WHERE id=1",now(),remaining);
-  return reply({jobs:acks.length?[]:await claim(db,"email",Math.min(remaining,10))});
+  if(acks.length||feedbackAcks.length)return reply({jobs:[],feedback:[]});
+  const jobs=await claim(db,"email",Math.min(remaining,10));
+  // Older senders ignore feedback; ShowBell.gs mails it to its own account.
+  return reply({jobs,feedback:await feedbackDue(db,remaining-jobs.length)});
 }
 async function telegram(env,method,data){
   const res=await fetch("https://api.telegram.org/bot"+env.TELEGRAM_BOT_TOKEN+"/"+method,{
@@ -153,14 +180,37 @@ async function telegram(env,method,data){
   if(!res.ok)return null;
   return (await res.json()).result;
 }
-export async function flushTelegram(env){
-  if(!env.TELEGRAM_BOT_TOKEN)return;
-  const jobs=await claim(env.DB,"telegram",8);
-  for(const job of jobs){
-    const reply_markup=job.booking?{inline_keyboard:[[{text:"Book on Star Cineplex",url:job.booking}]]}:undefined;
-    const sent=await telegram(env,"sendMessage",{chat_id:job.to,text:job.body,reply_markup,link_preview_options:{is_disabled:true}}).catch(()=>null);
-    await finish(env.DB,job.id,"telegram",!!sent);
+// A Telegram error says whether to wait, retry later or give up (blocked bot, deleted chat).
+async function sendTelegram(env,data){
+  try{
+    const res=await fetch("https://api.telegram.org/bot"+env.TELEGRAM_BOT_TOKEN+"/sendMessage",{
+      method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data),signal:AbortSignal.timeout(8000)});
+    if(res.ok)return {ok:true};
+    const error=await res.json().catch(()=>({}));
+    if(res.status===429)return {ok:false,retryAfter:Math.min(300,Math.max(1,Number(error.parameters?.retry_after)||5))};
+    return {ok:false,permanent:res.status===400||res.status===403};
+  }catch{return {ok:false}}
+}
+// About four messages a second per invocation keeps several parallel invocations under Telegram's broadcast limit.
+export async function flushTelegram(env,{limit=8,pace=ms=>new Promise(r=>setTimeout(r,ms))}={}){
+  if(!env.TELEGRAM_BOT_TOKEN)return 0;
+  const jobs=await claim(env.DB,"telegram",limit);
+  let wait=0;
+  for(let i=0;i<jobs.length;i+=4){
+    const began=Date.now();
+    await Promise.all(jobs.slice(i,i+4).map(async job=>{
+      if(wait)return finish(env.DB,job.id,"telegram",false,{retryAfter:wait});
+      const buttons=job.booking?[[{text:"Book on Star Cineplex",url:job.booking}],
+        ...(job.review?[[{text:"Review seats in ShowBell",url:job.review}]]:[])]:null;
+      const result=await sendTelegram(env,{chat_id:job.to,text:job.body,
+        reply_markup:buttons?{inline_keyboard:buttons}:undefined,link_preview_options:{is_disabled:true}});
+      if(result.retryAfter)wait=result.retryAfter;
+      await finish(env.DB,job.id,"telegram",result.ok,result);
+    }));
+    const rest=1000-(Date.now()-began);
+    if(i+4<jobs.length&&rest>0)await pace(rest);
   }
+  return jobs.length;
 }
 async function hook(req,env){
   const db=env.DB;
@@ -259,4 +309,5 @@ export async function channels(req,env,ctx,device,path){
 export async function cleanupChannels(db){
   if(now()%3600>=60)return;
   for(const table of ["channels","channel_messages","channel_limits"])await run(db,"DELETE FROM "+table+" WHERE expires<=?",now());
+  await cleanupFeedback(db);
 }

@@ -162,19 +162,25 @@ function quiet(){
   clearInterval(alarmTimer);alarmTimer=null;
   document.querySelector(".mute")?.remove();
 }
+const alertKey=state=>state.started+"-"+(state.notified||state.alerted);
 function ring(state){
-  if(!state.alerted || saved("heard")===state.started)return;
-  remember("heard",state.started);
+  if(!state.alerted || !(state.shows?.length) || saved("heard")===alertKey(state))return;
+  remember("heard",alertKey(state));
   quiet();chime();navigator.vibrate?.([180,100,180]);
   let repeats=0;
   alarmTimer=setInterval(()=>{if(++repeats>=5)quiet();else chime()},4000);
 }
 function seatZone(){return saved("seat-zone")||"middle-center"}
 function showPeriod(){return saved("show-period")||"any"}
+// Bangladesh weeks start on Saturday. Days are Dhaka weekdays, 0 for Sunday.
+const weekdays=[[6,"Sat"],[0,"Sun"],[1,"Mon"],[2,"Tue"],[3,"Wed"],[4,"Thu"],[5,"Fri"]];
+function showDays(){const days=saved("show-days");return Array.isArray(days)?days.filter(d=>Number.isInteger(d)&&d>=0&&d<=6):[]}
+function showAgain(){return saved("show-again")!==false}
+function daySummary(days=[]){return days.length?weekdays.filter(([d])=>days.includes(d)).map(([,name])=>name).join(", "):"Any day"}
 let savePrefs=Promise.resolve();
 function persistPrefs(info){
   if(!latest)return;
-  const values={zone:seatZone(),period:showPeriod()};
+  const values={zone:seatZone(),period:showPeriod(),days:showDays(),again:showAgain()};
   info.textContent="Saving…";
   savePrefs=savePrefs.then(()=>api("preferences",values)).then(()=>{
     info.textContent="Saved for this watch.";
@@ -190,6 +196,29 @@ function preferredZone(parent){
   }
   times.value=showPeriod();
   times.onchange=()=>{remember("show-period",times.value);persistPrefs(info);summary()};
+  const dayBox=node(region,"div","","day-picker");
+  dayBox.setAttribute("role","group");dayBox.setAttribute("aria-label","Days to alert");
+  const anyDay=button(dayBox,"Any day",()=>{remember("show-days",[]);changeDays()},"outline");
+  for(const [day,name] of weekdays){
+    const b=button(dayBox,name,()=>{
+      const days=new Set(showDays());
+      if(days.has(day))days.delete(day);else days.add(day);
+      remember("show-days",days.size===7?[]:[...days].sort((a,b)=>a-b));changeDays();
+    },"outline");
+    b.dataset.day=day;
+  }
+  function paintDays(){
+    const days=showDays();
+    for(const b of dayBox.querySelectorAll("button"))
+      b.setAttribute("aria-pressed",String(b===anyDay?!days.length:days.includes(Number(b.dataset.day))));
+  }
+  function changeDays(){paintDays();summary();persistPrefs(info)}
+  paintDays();
+  node(region,"small","No release date yet? Keep Any day. You’ll get the first matching show whenever it opens.");
+  const againChoice=node(region,"label","","again-choice");
+  const again=node(againChoice,"input");again.type="checkbox";again.checked=showAgain();
+  node(againChoice,"span","Alert me again when new shows open");
+  again.onchange=()=>{remember("show-again",again.checked);persistPrefs(info)};
   const area=node(region,"div","","zone-grid");
   node(area,"div","Screen","seat-screen");
   node(area,"small","Front rows skipped");
@@ -205,10 +234,10 @@ function preferredZone(parent){
   }
   function summary(){
     const where=area.querySelector('[aria-pressed="true"]')?.textContent||"Middle center";
-    label.textContent=where+" · "+times.selectedOptions[0].textContent;
+    label.textContent=where+" · "+times.selectedOptions[0].textContent+" · "+daySummary(showDays());
   }
   summary();
-  node(region,"small","We’ll compare up to three shows, prioritising your time and seats together. You’ll still get the first release alert for any time.");
+  node(region,"small","Days decide which shows alert you. Showtime and seat area only rank the suggested seats.");
   const info=node(region,"small");
   info.setAttribute("role","status");
 }
@@ -342,15 +371,15 @@ function showFirstSteps({email={},telegram={}}={}){
   const row=node(main,"section","","first-steps");
   row.setAttribute("aria-label","Get started with ShowBell");
   title.before(row);
-  if(!email.connected){
-    const connect=button(row,"",()=>alertMethods("",true),"setup-action","mail");
-    node(connect,"strong",email.pending?"Verify email":"Connect email");
-    node(connect,"span",email.pending?"Enter your 6-digit code.":"Get notified when tickets go on sale.");
-  }
   if(offerTelegram){
     const connect=button(row,"",()=>alertMethods("",false,"connect"),"setup-action","telegram");
     node(connect,"strong",telegram.pending?"Finish Telegram setup":"Connect Telegram");
-    node(connect,"span","Get alerts in a private chat.");
+    node(connect,"span","Fastest alerts, with suggested seats.");
+  }
+  if(!email.connected){
+    const connect=button(row,"",()=>alertMethods("",true),"setup-action","mail");
+    node(connect,"strong",email.pending?"Verify email":"Connect email");
+    node(connect,"span",email.pending?"Enter your 6-digit code.":"Backup alert by email.");
   }
   if(extension){
     const guide=node(row,"a","","setup-action");
@@ -453,7 +482,7 @@ async function phoneAction(type,values={}){
   try{
     if(type==="start"){
       const selection={film:films[values.index].slug,branches:values.branches,count:values.count};
-      if(cloud)Object.assign(selection,{zone:seatZone(),period:showPeriod()});
+      if(cloud)Object.assign(selection,{zone:seatZone(),period:showPeriod(),days:showDays(),again:showAgain()});
       pushMessage="";testReceipt=null;
       remember("settings",selection);
       const watch=await api("watch",selection);
@@ -512,7 +541,8 @@ function paintWatch(state){
   if(cloud)button(nav,"Now Showing",()=>location.assign("/?now=1"),"quiet");
   const hasShows=state.shows.length>0;
   linked=state.phone;
-  if(state.alerted&&saved("heard")!==state.started)
+  if(cloud&&Array.isArray(state.days)){remember("show-days",state.days);remember("show-again",state.again!==false)}
+  if(hasShows&&state.alerted&&saved("heard")!==alertKey(state))
     document.querySelector(".notices:not(.channels)")?.close();
   ring(state);
   document.title=hasShows?"Shows available | "+movie?.title:"Watching | "+movie?.title;
@@ -521,7 +551,7 @@ function paintWatch(state){
   const copy=node(top,"div");
   node(copy,"div",state.stale?"Previous alert":hasShows?"Shows available":"Watching for shows","watch-label").setAttribute("role","status");
   node(copy,"h1",movie?.title||state.film);
-  node(copy,"small",state.count+(state.count===1?" ticket":" tickets")+" · "+branchSummary(state.branches));
+  node(copy,"small",state.count+(state.count===1?" ticket":" tickets")+" · "+branchSummary(state.branches)+(state.days?.length?" · "+daySummary(state.days):""));
   const tools=node(section,"div","","tools");
   if(alarmTimer)button(tools,"Silence alert",quiet,"primary mute","bell");
   if(pushAvailable()){
@@ -541,6 +571,11 @@ function paintWatch(state){
   if(!hasShows){
     if(cloud){preferredZone(section);section.querySelector(".zone-picker").open=zoneOpen}
     node(section,"p",state.status);
+    if(state.alerted&&cloud){
+      node(section,"small","Last alert at "+timeString(state.notified||state.alerted)+" in Dhaka. New matching shows will alert you again.");
+      button(section,"Book current shows",()=>location.assign("/?now=1&film="+encodeURIComponent(state.film)+
+        "&count="+state.count+"&branches="+state.branches.join(",")),"primary","chair");
+    }
     if(state.updated)node(section,"small","Last check at "+timeString(state.updated)+" in Dhaka. "+(cloud&&Date.now()/1000-state.updated>180?"Checks are delayed. Check Star Cineplex directly.":"Checking again automatically."));
     node(section,"p",state.subscribed||state.phone?deliveryHint():cloud?"Browser alerts are optional. Email and Telegram work even with this tab closed.":"Connect your phone for background alerts, or keep this tab open for sound.","phone-tip");
     button(section,"Test alert sound",()=>{unlock();chime()},"quiet","bell");
@@ -670,8 +705,7 @@ async function showCatalogue(){
     }
     if(cloud&&browseMode){
       // Advance sales can start while the catalogue still says Coming soon.
-      films=films.filter(f=>f.status==="now-showing"||
-        (startup.has("seat")&&f.slug===startup.get("film")));
+      films=films.filter(f=>f.status==="now-showing"||f.slug===startup.get("film"));
       if(!films.length){main.replaceChildren();node(main,"p","No films listed right now.");button(main,"Back to ShowBell",()=>location.assign("/"),"quiet");return}
       tab="now-showing";
       index=Math.max(0,films.findIndex(f=>f.slug===startup.get("film")));
@@ -851,8 +885,8 @@ function seatPlanner(show,state){
   const body=node(box,"div","","plan-body");
   const text=node(body,"p","Loading seats…","map-status");
   const classes=node(body,"div","","seat-classes");
-  const chart=node(body,"div","","seat-chart");
   const suggest=node(body,"div","","suggested");
+  const chart=node(body,"div","","seat-chart");
   const footer=node(box,"div","","plan-footer");
   const summary=node(footer,"strong");
   const note=node(footer,"small");note.setAttribute("role","status");
@@ -941,6 +975,8 @@ function seatPlanner(show,state){
     node(sheet,"div","Screen","seat-screen");
     const max=Math.max(...map.seats.map(s=>s.column));
     sheet.style.setProperty("--columns",max);
+    // Outline the best group until the party is complete. Nothing is selected for you.
+    const hint=new Set(choice.length<state.count&&!pending()&&!handoff?map.suggestions[0]?.codes||[]:[]);
     for(const row of map.rows){
       const line=node(sheet,"div","","chair-row");
       node(line,"b",row);
@@ -953,8 +989,8 @@ function seatPlanner(show,state){
           if(chosen)select(choice.filter(c=>!same(c,seat)));
           else if(choice.length<state.count)select([...choice,seat]);
           else select([...choice.slice(1),seat]);
-        },"chair"+(chosen?" picked":"")+(!seat.available?" taken":""));
-        b.setAttribute("aria-label",seat.seatId+" · "+seat.category+" · "+(seat.available?price(seat.price):"Unavailable"));
+        },"chair"+(chosen?" picked":"")+(!seat.available?" taken":"")+(!chosen&&seat.available&&hint.has(seat.seatId)?" hint":""));
+        b.setAttribute("aria-label",seat.seatId+" · "+seat.category+" · "+(seat.available?price(seat.price):"Unavailable")+(!chosen&&seat.available&&hint.has(seat.seatId)?" · Suggested":""));
         b.setAttribute("aria-pressed",String(chosen));
         b.title=b.getAttribute("aria-label");
         b.disabled=!seat.available||pending()||submitting||handoff;
@@ -962,12 +998,12 @@ function seatPlanner(show,state){
     }
     area.scrollLeft=left||0;area.scrollTop=top||0;
     if(zoom&&!old?.classList.contains("zoomed")){
-      const target=sheet.querySelector(".picked");
+      const target=sheet.querySelector(".picked")||sheet.querySelector(".hint");
       if(target)area.scrollLeft=target.getBoundingClientRect().left-area.getBoundingClientRect().left-area.clientWidth/2;
       else area.scrollLeft=(area.scrollWidth-area.clientWidth)/2;
     }
     if(!pending()&&!handoff&&map.suggestions.length){
-      node(suggest,"small","Suggested seats");
+      node(suggest,"small",choice.length?"Suggested seats":"Suggested seats · tap to select, or pick on the map");
       for(const item of map.suggestions.slice(0,3)){
         button(suggest,item.label.replaceAll(" | "," · "),()=>select(item.codes.map(id=>map.seats.find(s=>s.seatId===id))),"quiet");
       }
@@ -978,7 +1014,7 @@ function seatPlanner(show,state){
     actions.replaceChildren();
     const codes=choice.map(s=>s.seatId).join(", ");
     const kind=[...new Set(choice.map(s=>categoryName(s.category)))].join(" + ");
-    summary.textContent=choice.length?codes+" · "+kind+" · "+price(choice.reduce((n,s)=>n+s.price,0))+" before fees":"Select "+state.count+(state.count===1?" seat":" seats");
+    summary.textContent=choice.length?codes+" · "+kind+" · "+price(choice.reduce((n,s)=>n+s.price,0))+" before fees":"Pick "+state.count+(state.count===1?" seat":" seats")+" · outlined seats are suggested";
     const ready=plan?.state==="ready"&&Date.now()/1000-plan.checked<60&&valid()&&live;
     const changed=plan?.state==="changed"||map&&choice.some(c=>!map.seats.some(s=>s.available&&same(s,c)));
     if(changed&&choice.length)summary.textContent="Previous picks · "+codes;
@@ -1043,6 +1079,8 @@ function seatPlanner(show,state){
         branch:show.branch,day:show.day,time:show.label.match(/^\d+:\d+ [AP]M/)?.[0],expires:map.checkedAt+60000,
         seats:choice.map(pack),backups});
       note.textContent=upgraded?"Keep both tabs open. Busy pages retry for up to 10 minutes. Wait for Payment ready, then pay on Cineplex.":"Update the extension for automatic retries and payment alerts. Payment is manual.";
+    }else if(connected&&live&&map?.open&&!busy&&!changed&&choice.length<state.count){
+      note.textContent="Pick "+state.count+(state.count===1?" seat":" seats")+" or tap a suggestion, then Select & continue.";
     }else if(!connected&&live&&map?.open){
       if(supportsSetup){
         note.textContent="Auto-select needs the ShowBell extension for "+desktopBrowser+". No seats held.";
@@ -1080,10 +1118,6 @@ function seatPlanner(show,state){
         choice=choice.filter(c=>!removed.includes(c));save();
       }
       text.textContent=map.open?"Checked "+timeString(map.checkedAt/1000)+" · "+map.seats.filter(s=>s.available).length+" available":"Online sales closed for this show.";
-      if(!choice.length&&!saved(localKey)&&map.suggestions.length){
-        choice=map.suggestions[0].codes.map(id=>code(map.seats.find(s=>s.seatId===id)));
-        save();
-      }
       draw();
       if(removed.length){
         notice=removed.map(s=>s.seatId).join(", ")+" unavailable or repriced. Choose again.";
@@ -1113,10 +1147,10 @@ function seatPlanner(show,state){
     map=state.sample.map;
     text.textContent="Sample seat map · "+map.seats.filter(s=>s.available).length+" available";
     box.onclose=()=>{box.remove();state.sample.closed()};
-    select(map.suggestions[0].codes.map(id=>map.seats.find(s=>s.seatId===id)));
+    draw();
     if(zoom)sheetFocus();
     function sheetFocus(){
-      const pick=chart.querySelector(".picked");
+      const pick=chart.querySelector(".picked")||chart.querySelector(".hint");
       if(pick)body.scrollTop=Math.max(0,pick.getBoundingClientRect().top-body.getBoundingClientRect().top-body.clientHeight/2);
     }
     return;
@@ -1143,6 +1177,48 @@ function seatPlanner(show,state){
   };
 }
 
+// Feedback reaches the owner's inbox through the ShowBell mail sender.
+function feedbackForm(){
+  const dialog=node(document.body,"dialog","","notices channels feedback");
+  dialog.setAttribute("aria-label","Send feedback");
+  const bar=node(dialog,"div","","branch-header");
+  node(bar,"strong","Send feedback");
+  button(bar,"Close",()=>dialog.close(),"quiet");
+  const body=node(dialog,"div","","notice-body");
+  const status=node(dialog,"p","","channel-message");
+  status.setAttribute("role","status");
+  dialog.onclose=()=>dialog.remove();
+  const section=node(body,"section");
+  node(section,"p","What’s bothering you, or what would make ShowBell better? Bangla or English is fine.");
+  const topic=node(section,"select","","show-filter");
+  topic.setAttribute("aria-label","Topic");
+  for(const [value,name] of [["alert","Alert late or missing"],["seats","Seat map or booking"],["extension","Chrome extension"],["idea","Idea or request"],["other","Something else"]]){
+    const option=node(topic,"option",name);option.value=value;
+  }
+  const message=node(section,"textarea");
+  message.rows=5;message.maxLength=1000;message.required=true;
+  message.placeholder="What happened, or what would you like?";
+  message.setAttribute("aria-label","Your feedback");
+  const contact=node(section,"input");
+  contact.maxLength=100;contact.autocomplete="email";
+  contact.placeholder="Email or Telegram @username (optional)";
+  contact.setAttribute("aria-label","Contact for a reply (optional)");
+  node(section,"small","Add a contact only if you want a reply. We also send your film, alert settings and device type, never passwords or payment details.");
+  const send=button(section,"Send feedback",async()=>{
+    if([...message.value.trim()].length<3){status.textContent="Write a little more so we can understand.";message.focus();return}
+    send.disabled=true;status.textContent="Sending…";
+    try{
+      await api("feedback",{topic:topic.value,message:message.value,contact:contact.value,
+        film:films[index]?.slug,extension:document.documentElement.dataset.showbellExtension==="1"});
+      section.replaceChildren();
+      node(section,"p","Thanks! Your feedback was sent.");
+      status.textContent="";
+      button(section,"Close",()=>dialog.close(),"primary");
+    }catch(error){status.textContent=error.message;send.disabled=false}
+  },"primary");
+  dialog.showModal();
+  message.focus();
+}
 async function telegramQR(area,link){
   if(!matchMedia("(min-width: 720px)").matches)return;
   try{
@@ -1195,8 +1271,8 @@ function alertMethods(token="",focusEmail=false,telegramMode=""){
     });
     return;
   }
-  const emailBlock=node(body,"section"),telegramBlock=node(body,"section"),trialBlock=node(body,"section");
-  if(telegramMode)body.prepend(telegramBlock);
+  // Telegram is instant and has no daily limit, so it comes first. Email is a backup.
+  const telegramBlock=node(body,"section"),emailBlock=node(body,"section"),trialBlock=node(body,"section");
   document.addEventListener("visibilitychange",resume);
   function resume(){
     if(waiting&&!document.hidden)poll();
@@ -1229,7 +1305,7 @@ function alertMethods(token="",focusEmail=false,telegramMode=""){
       const refocus=email&&area.querySelector("input")===document.activeElement;
       if(email)clearInterval(countdown);
       area.replaceChildren();
-      node(area,"strong",email?"Email":"Telegram");
+      node(area,"strong",email?"Email · Backup":"Telegram · Recommended");
       if(item.connected){
         node(area,"p",(email?item.address:"Private chat")+" · "+(item.ready?"Connected":"Service unavailable"));
         const actions=node(area,"div","","inline");
@@ -1243,7 +1319,7 @@ function alertMethods(token="",focusEmail=false,telegramMode=""){
       }else if(email){
         const pending=item.pending;
         const delivery=item.last?.result;
-        node(area,"p",!pending?"Enter your email to receive a verification code.":
+        node(area,"p",!pending?"Backup alerts by email. They can arrive a minute or two after Telegram and may land in Spam.":
           delivery==="sent"?"Gmail sent the code to "+item.address+". Check Spam or All Mail for “Verify your ShowBell email”.":
           delivery==="failed"?"Gmail could not send your code. Try resending or change your email.":
           "Waiting for Gmail to send your code to "+item.address+". Usually about a minute.");
@@ -1289,7 +1365,7 @@ function alertMethods(token="",focusEmail=false,telegramMode=""){
           },"quiet");
           telegramQR(area,item.link);
         }else{
-          node(area,"p","Get ticket alerts in a private chat. No email required.");
+          node(area,"p","Instant ticket alerts in a private chat, with the suggested seats and a Book button. No email required.");
           const connect=action(area,"Connect Telegram",async()=>{
             status.textContent="Creating your private link…";
             await api("channels/connect",{kind});
@@ -1369,7 +1445,10 @@ if(webMode&&!demoMode&&!guideMode&&document.querySelector('meta[name="showbell-c
   }
   const tools=document.querySelector(".utility .wrap");
   tools.classList.add("with-channels");
+  button(tools,"Feedback",feedbackForm,"notice-link wide-only");
   button(tools,"Email & Telegram",()=>alertMethods(),"notice-link");
+  footer.append(" ");
+  button(footer,"Send feedback",feedbackForm,"quiet feedback-link");
   const token=location.hash.match(/^#unsubscribe=([a-f0-9]{32})$/)?.[1];
   if(token){history.replaceState(null,"","/");alertMethods(token)}
 }

@@ -50,7 +50,7 @@ export function eligible(data,watch,now=Date.now()){
     const [h,m]=s.time.split(":");
     const clock=(+h%12||12)+":"+m+(+h>=12?" PM":" AM");
     const prices=Object.fromEntries((s.pricing||[]).map(p=>[p.category,p.price]));
-    result.push({id:s.id,branch:locations[venue].split(",")[0],start,
+    result.push({id:s.id,branch:locations[venue].split(",")[0],start,date:s.date,weekday:new Date(s.date+"T00:00:00Z").getUTCDay(),
       cutoff:start-Math.max(0,s.onlineSalesCutoffMinutes||0)*60000,
       day:day+" "+"Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ")[month-1],
       label:clock+" "+s.format, hallId:s.hallId, prices, available:s.availableSeats,
@@ -58,6 +58,13 @@ export function eligible(data,watch,now=Date.now()){
       link:site+"/shows/"+s.id+"/seats",groups:[],checked:true});
   }
   return result.sort((a,b)=>a.start-b.start);
+}
+// Days are Dhaka calendar weekdays, 0 for Sunday. An empty list means any day.
+export const validDays=days=>Array.isArray(days)&&days.length<=7&&new Set(days).size===days.length&&
+  days.every(d=>Number.isInteger(d)&&d>=0&&d<=6);
+export function matches(show,watch){
+  return watch.branches.some(i=>locations[i]?.split(",")[0]===show.branch)&&show.available>=watch.count&&
+    (!watch.days?.length||watch.days.includes(show.weekday));
 }
 export async function shows(watch){
   const data=await read("/inventory/api/shows?movieId="+watch.id);
@@ -181,7 +188,10 @@ export async function recommend(shows,watch,inventory){
       if([...inventory.keys()].filter(k=>k.startsWith("map:")).length>=12)return;
       inventory.set(key,read("/inventory/api/shows/"+show.id+"/availability"));
     }
-    const map=layout(await inventory.get(key),show,watch.count,watch.zone);
+    // Many watches share a ticket count and seat area. Rank each combination once per check.
+    const memo="layout:"+show.id+":"+watch.count+":"+(watch.zone||"");
+    if(!inventory.has(memo))inventory.set(memo,inventory.get(key).then(data=>layout(data,show,watch.count,watch.zone)));
+    const map=await inventory.get(memo);
     const first=map.suggestions[0];
     if(!first)return;
     return {id:show.id,first,checkedAt:map.checkedAt,groups:map.groups,fares:map.fares};

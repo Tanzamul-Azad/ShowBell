@@ -36,12 +36,13 @@ export function emailTemplate(event,{title,show,count,seats,code,review,booking,
     content=copy("Enter this code in the ShowBell tab where you requested it.")+
       `<div style="font:bold 32px/44px Arial,sans-serif;letter-spacing:5px;background:#f8f4fa;color:${plum};text-align:center;margin-top:20px;padding:16px 0">${text(code)}</div>`+
       copy("This code expires in 10 minutes. Keep it private. If you didn’t request a code, you can ignore this email.");
-  }else if(event==="release"||event==="trial"){
+  }else if(event==="release"||event==="trial"||event==="more"){
     const test=event==="trial";
-    label=test?"Test · Live schedule":"Tickets available";
+    label=test?"Test · Live schedule":event==="more"?"New shows available":"Tickets available";
     heading=title;
     preview=(test?"Test only. ":"")+(show?`${show.branch} · ${show.day} · ${show.label}`:"A show matches your alert.");
-    content=show?details([["Cinema",show.branch],["Date",show.day],["Showtime",show.label],["Tickets",count+" requested"]]):copy("A show matches your alert.");
+    content=show?details([["Cinema",show.branch],["Date",show.day],["Showtime",show.label],["Tickets",count+" requested"],
+      ...(seats&&!test?[["Suggested seats",seats]]:[])]):copy("A show matches your alert.");
     content+=copy("All times are local to Bangladesh. Availability can change. No seats are held.");
     content+=test
       ?copy("This was a test. Your regular alert is still in place.")+button("Open ShowBell",home)

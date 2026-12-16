@@ -8,7 +8,8 @@
     "test": "node --test test.mjs",
     "prepare-site": "node setup.mjs",
     "deploy": "node setup.mjs && wrangler deploy",
-    "deploy:pages": "cd pages && wrangler pages deploy site --project-name showbell --branch main --force"
+    "deploy:pages": "cd pages && wrangler pages deploy site --project-name showbell --branch main --force",
+    "cineplex": "node cli.mjs"
   },
   "keywords": ["cinema", "ticket-alerts", "cloudflare-workers"],
   "author": "Tanzamul-Azad",

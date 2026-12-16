@@ -1,6 +1,7 @@
 import {websiteNotices} from "./notices.mjs";
-import {channels,service,flushTelegram,cleanupChannels} from "./channels.mjs";
-import {site,locations,movies,hallLabels,seatsFor,recommend} from "./cinema.mjs";
+import {channels,service,flushTelegram,cleanupChannels,limit} from "./channels.mjs";
+import {submitFeedback} from "./feedback.mjs";
+import {site,locations,movies,hallLabels,seatsFor,recommend,matches,validDays} from "./cinema.mjs";
 import {schedule} from "./recovery.mjs";
 import {pushInfo,validSub,sendPush} from "./push.mjs";
 import {planFor,choiceValid,startPlan,retryPlans} from "./plans.mjs";
@@ -15,13 +16,21 @@ const headers={"cache-control":"private, no-store","x-frame-options":"DENY","ref
 const json=(data,status=200,other={})=>Response.json(data,{status,headers:{...headers,...other}});
 const fail=(detail,status=400)=>json({detail},status);
 const lifetime=90*86400;
-function snapshot(row){
+// Shows stay live in the app for 15 minutes after each alert. Later alerts need new shows and a 10-minute gap.
+const live=900,gap=600,maxHits=40,watching="Watching for matching shows.";
+const checkFor=(db,row)=>row?.watch?stmt(db,"SELECT checked,status FROM movie_checks WHERE movie=?",JSON.parse(row.watch).id).first():null;
+function snapshot(row,check){
   const subscribed=!!row?.subscription;
   if(!row?.watch)return {active:false,subscribed};
-  const {film,branches,count,period,zone}=JSON.parse(row.watch);
-  return {active:true,film,branches,count,period,zone,started:row.started,updated:row.updated,alerted:row.alerted,
-    shows:JSON.parse(row.hits||"[]"),subscribed,delivery:row.delivery,status:row.status,
-    stale:!!row.alerted&&now()-row.alerted>=900};
+  const {film,branches,count,period,zone,days=[],again=false}=JSON.parse(row.watch);
+  const last=row.notified||row.alerted;
+  const recent=!!last&&now()-last<live;
+  const stale=!!row.alerted&&!recent&&!again;
+  const status=recent?"Shows available":row.alerted&&again?"Watching for new matching shows.":
+    row.updated||check?.checked?check?.status||row.status:row.status;
+  return {active:true,film,branches,count,period,zone,days,again,started:row.started,
+    updated:Math.max(row.updated||0,check?.checked||0)||null,alerted:row.alerted,notified:last||null,
+    shows:recent||stale?JSON.parse(row.hits||"[]"):[],subscribed,delivery:row.delivery,status,stale};
 }
 
 async function deliver(db,row){
@@ -30,9 +39,11 @@ async function deliver(db,row){
   const claim=await run(db,"UPDATE alerts SET due=? WHERE device=? AND started=? AND due=? AND subscription=?",
     now()+45,device,started,row.due,subscription);
   if(!claim.meta.changes)return;
-  const first=JSON.parse(row.hits||"[]")[0];
-  const expired=now()-row.alerted>=900;
-  const title="ShowBell · "+JSON.parse(row.watch).title;
+  const last=row.notified||row.alerted;
+  const more=row.notified>row.alerted?JSON.parse(row.fresh||"[]"):[];
+  const first=more[0]||JSON.parse(row.hits||"[]")[0];
+  const expired=now()-last>=live;
+  const title="ShowBell · "+(more.length?"New shows · ":"")+JSON.parse(row.watch).title;
   const body=first?first.branch+" · "+first.day+", "+first.label:"Check current availability on Star Cineplex.";
   const code=expired?408:await sendPush(await pushInfo(db),JSON.parse(subscription),title,body,first?.link||"/?suggested=1","watch-"+started);
   const disconnected=code===404||code===410;
@@ -41,68 +52,147 @@ async function deliver(db,row){
   await run(db,"UPDATE alerts SET due=?,delivery=?,subscription=? WHERE device=? AND started=? AND subscription=?",
     retry?now()+30:null,message,disconnected?null:subscription,device,started,subscription);
 }
+export async function deliverPush(db,limit){
+  const {results}=await stmt(db,"SELECT * FROM alerts WHERE due IS NOT NULL AND due<=? AND subscription IS NOT NULL ORDER BY due LIMIT ?",now(),limit).all();
+  for(const row of results)await deliver(db,row);
+  return results.length;
+}
+// Telegram first: it is instant and has no daily cap. Each call stays inside one invocation's subrequest budget.
+export async function deliverBatch(env,limit=40,pace){
+  const sent=await flushTelegram(env,{limit,pace});
+  return sent+await deliverPush(env.DB,Math.max(0,limit-sent));
+}
+async function pending(db){
+  const t=now();
+  return (await stmt(db,"SELECT EXISTS(SELECT 1 FROM channel_messages WHERE kind='telegram' AND due<=? AND expires>?) OR EXISTS(SELECT 1 FROM alerts WHERE due IS NOT NULL AND due<=? AND subscription IS NOT NULL) AS n",t,t,t).first())?.n;
+}
+// Workers Free allows 50 outgoing requests per invocation and 32 invocations per request.
+// Spread a large release over parallel invocations of this Worker, about 16 Telegram messages a second.
+export async function fanOut(env,target,rounds=7,width=4){
+  if(!target?.run)return 0;
+  let total=0;
+  for(let round=0;round<rounds&&await pending(env.DB);round++){
+    const results=await Promise.allSettled(Array.from({length:width},()=>target.run()));
+    for(const r of results)if(r.status==="rejected")console.error("Delivery run failed:",r.reason?.message||r.reason);
+    const sent=results.reduce((n,r)=>n+(r.status==="fulfilled"?Number(r.value)||0:0),0);
+    if(!sent)break;
+    total+=sent;
+  }
+  return total;
+}
 
-// One inventory request per movie, even if several devices follow it.
-async function check(db,row,inventory,env={},scheduled=false){
-  const {device,started}=row;
-  await deliver(db,row);
-  if(!row.watch||(row.alerted&&now()-row.alerted>=900)||row.lease>now())return;
-  // Compare the saved version on commit instead of writing the indexed lease twice per minute.
-  const version=[device,started,row.updated,row.alerted];
-  const watch=JSON.parse(row.watch);
-  let found;
-  try{
-    if(!inventory.has(watch.id))inventory.set(watch.id,schedule(db,watch,scheduled));
-    found=(await inventory.get(watch.id)).filter(show=>watch.branches.some(i=>locations[i].split(",")[0]===show.branch)&&show.available>=watch.count);
-  }catch{
-    const problem="Schedule unavailable. Retrying automatically.";
-    if(row.status!==problem)await run(db,"UPDATE alerts SET status=? WHERE device=? AND started=? AND updated IS ? AND alerted IS ?",problem,...version);
-    return;
+function signature(shows){
+  return shows.map(s=>s.id+":"+Math.min(s.available,10)).join(",");
+}
+// One schedule request per film per minute. Watcher rows are read only when the film's
+// selling shows changed or a watch is new, and written only when its result changed.
+export async function checkMovie(db,movie,inventory,{scheduled=false,device=null}={}){
+  const time=now();
+  const check=await stmt(db,"SELECT * FROM movie_checks WHERE movie=?",movie).first();
+  let shows;
+  try{shows=await schedule(db,{id:movie},scheduled)}
+  catch{
+    await run(db,"INSERT INTO movie_checks(movie,checked,status) VALUES(?,0,?) ON CONFLICT(movie) DO UPDATE SET status=excluded.status",
+      movie,"Schedule unavailable. Retrying automatically.");
+    return [];
   }
-  const trial=device.startsWith("trial:");
-  const time=now(),data=JSON.stringify(trial?found.slice(0,1):found);
-  if(found.length&&!row.alerted){
-    const changed=await run(db,"UPDATE alerts SET updated=?,hits=?,status='Shows available',alerted=?,due=CASE WHEN subscription IS NOT NULL THEN ? END WHERE device=? AND started=? AND alerted IS NULL",
-      time,data,time,time,device,started);
-    if(!changed.meta.changes)return;
-    const fresh=await read(db,device);
-    if(fresh?.started!==started)return;
-    await Promise.all([deliver(db,fresh),flushTelegram(env).catch(()=>{})]);
-  }else{
-    const saved=await run(db,"UPDATE alerts SET updated=?,hits=?,status=? WHERE device=? AND started=? AND updated IS ? AND alerted IS ?",
-      time,data,found.length?"Shows available":"Watching for matching shows.",...version);
-    if(!saved.meta.changes)return;
+  const sig=signature(shows),changed=!device&&sig!==check?.signature;
+  // Unchanged schedule: only new watches and watches whose later alert was waiting for its gap.
+  const {results:rows}=await stmt(db,"SELECT device,started,watch,updated,alerted,notified,seen,hits,recheck FROM alerts WHERE watch IS NOT NULL AND movie=? AND (expires IS NULL OR expires>?)"+
+    (device?" AND device=?":changed?"":" AND (updated IS NULL OR recheck<=?)"),...(device?[movie,time,device]:changed?[movie,time]:[movie,time,time])).all();
+  const writes=[];
+  for(const row of rows){
+    const watch=JSON.parse(row.watch),trial=row.device.startsWith("trial:");
+    const found=shows.filter(s=>matches(s,watch));
+    const hits=JSON.stringify((trial?found.slice(0,1):found).slice(0,maxHits));
+    const key=[row.device,row.started];
+    if(!row.alerted){
+      if(found.length)writes.push({alert:{row,watch,found},statement:stmt(db,
+        "UPDATE alerts SET updated=?,hits=?,status='Shows available',alerted=?,notified=?,seen=?,fresh=NULL,due=CASE WHEN subscription IS NOT NULL THEN ? END WHERE device=? AND started=? AND alerted IS NULL",
+        time,hits,time,time,JSON.stringify(found.map(s=>s.id)),time,...key)});
+      else if(!row.updated||device)writes.push({statement:stmt(db,"UPDATE alerts SET updated=?,status=? WHERE device=? AND started=? AND alerted IS NULL",time,watching,...key)});
+      continue;
+    }
+    const last=row.notified||row.alerted;
+    const seen=new Set(JSON.parse(row.seen||"[]"));
+    const fresh=found.filter(s=>!seen.has(s.id));
+    const later=!trial&&watch.again&&fresh.length>0;
+    if(later&&time-last>=gap){
+      const ids=[...seen,...fresh.map(s=>s.id)].slice(-300);
+      writes.push({alert:{row,watch,found},statement:stmt(db,
+        "UPDATE alerts SET updated=?,hits=?,notified=?,seen=?,fresh=?,recheck=NULL,due=CASE WHEN subscription IS NOT NULL THEN ? END WHERE device=? AND started=? AND notified IS ?",
+        time,hits,time,JSON.stringify(ids),JSON.stringify(fresh.slice(0,10)),time,...key,row.notified)});
+      continue;
+    }
+    // Keep shows current while the alert is live, and remember when a waiting later alert is due.
+    const refresh=!trial&&time-last<live&&signature(found.slice(0,maxHits))!==signature(JSON.parse(row.hits||"[]"));
+    const recheck=later?last+gap:null;
+    if(refresh||recheck!==row.recheck||!row.updated)writes.push({statement:stmt(db,
+      "UPDATE alerts SET updated=?,hits=CASE WHEN ? THEN ? ELSE hits END,recheck=? WHERE device=? AND started=? AND notified IS ?",
+      time,refresh?1:0,hits,recheck,...key,row.notified)});
   }
-  if(found.length&&!trial){
-    // Save the show alert first. Slow maps must never delay the release notification.
-    const [picks,names]=await Promise.all([recommend(found,watch,inventory),hallLabels(inventory)]);
-    const enriched=found.map(s=>{
-      if(names.has(s.hallId))s={...s,label:s.label+" - "+names.get(s.hallId)};
+  const fired=[];
+  for(let i=0;i<writes.length;i+=50){
+    const part=writes.slice(i,i+50);
+    const results=await db.batch(part.map(w=>w.statement));
+    part.forEach((w,j)=>{if(w.alert&&results[j].meta.changes)fired.push(w.alert)});
+  }
+  if(!device)await run(db,"INSERT INTO movie_checks(movie,checked,status,signature) VALUES(?,?,?,?) ON CONFLICT(movie) DO UPDATE SET checked=excluded.checked,status=excluded.status,signature=excluded.signature",
+    movie,time,watching,sig);
+  return fired.map(f=>({...f,time}));
+}
+// Add suggested seats before messages are built. A slow seat map never holds an alert for long.
+async function suggest(db,fired,inventory){
+  const work=fired.filter(f=>!f.row.device.startsWith("trial:")).map(async({row,watch,found,time})=>{
+    const picks=await recommend(found,watch,inventory);
+    const enriched=found.slice(0,maxHits).map(s=>{
       const pick=picks.find(p=>p.id===s.id);
       return pick?{...s,groups:pick.groups,fares:pick.fares,pick:pick.first,checkedAt:pick.checkedAt,recommended:picks[0]===pick}:s;
     });
     if(enriched.length)enriched[0].compared=true;
-    await run(db,"UPDATE alerts SET hits=? WHERE device=? AND started=? AND updated=? AND watch=?",
-      JSON.stringify(enriched),device,started,time,row.watch);
+    return stmt(db,"UPDATE alerts SET hits=? WHERE device=? AND started=? AND notified=?",JSON.stringify(enriched),row.device,row.started,time);
+  });
+  let timer;
+  const ready=await Promise.race([Promise.allSettled(work),new Promise(resolve=>{timer=setTimeout(resolve,2500,null)})]);
+  clearTimeout(timer);
+  const statements=(ready||[]).filter(r=>r.status==="fulfilled").map(r=>r.value);
+  for(let i=0;i<statements.length;i+=50)await db.batch(statements.slice(i,i+50));
+}
+// Hall names are optional. Add them only after messages left.
+async function relabel(db,fired,inventory){
+  const names=await hallLabels(inventory);
+  if(!names.size)return;
+  const statements=[];
+  for(const {row,time} of fired){
+    const current=await stmt(db,"SELECT hits FROM alerts WHERE device=? AND started=? AND notified=?",row.device,row.started,time).first();
+    if(!current?.hits)continue;
+    const hits=JSON.parse(current.hits).map(s=>names.has(s.hallId)&&!s.label.includes(" - ")?{...s,label:s.label+" - "+names.get(s.hallId)}:s);
+    statements.push(stmt(db,"UPDATE alerts SET hits=? WHERE device=? AND started=? AND notified=? AND hits=?",JSON.stringify(hits),row.device,row.started,time,current.hits));
   }
+  for(let i=0;i<statements.length;i+=50)await db.batch(statements.slice(i,i+50));
+}
+async function release(db,env,fired,inventory){
+  if(!fired.length)return;
+  await suggest(db,fired,inventory);
+  await deliverBatch({...env,DB:db},10).catch(()=>{});
+  await relabel(db,fired,inventory).catch(()=>{});
 }
 export async function tick(db,env={}){
-  const time=now();
-  const {results}=await stmt(db,"SELECT * FROM alerts WHERE device!='preset' AND watch IS NOT NULL AND (expires IS NULL OR expires>?) AND (alerted IS NULL OR (device NOT LIKE 'trial:%' AND (alerted>? OR due IS NOT NULL))) ORDER BY device LIKE 'trial:%',due IS NULL,updated LIMIT 32",time,time-900).all();
-  const inventory=new Map();
-  for(let i=0;i<results.length;i+=4){
-    await Promise.all(results.slice(i,i+4).map(row=>check(db,row,inventory,env,true)));
-  }
+  const time=now(),inventory=new Map();
+  const {results}=await stmt(db,"SELECT a.movie,MIN(c.checked) AS checked FROM alerts a LEFT JOIN movie_checks c ON c.movie=a.movie WHERE a.watch IS NOT NULL AND a.movie IS NOT NULL AND a.device!='preset' AND (a.expires IS NULL OR a.expires>?) GROUP BY a.movie ORDER BY checked IS NOT NULL,checked LIMIT 12",time).all();
+  const fired=(await Promise.all(results.map(r=>checkMovie(db,r.movie,inventory,{scheduled:true}).catch(()=>[])))).flat();
+  await release(db,env,fired,inventory);
+  await deliverBatch({...env,DB:db},10).catch(()=>{});
   if(time%3600<60)await run(db,"DELETE FROM alerts WHERE expires<=? AND (device NOT LIKE 'trial:%' OR expires<=?)",time,time-86400);
 }
-
 async function handle(req,env,ctx){
   const db=env.DB, url=new URL(req.url), path=url.pathname;
   const post=req.method==="POST";
   if(path==="/api/mail-worker"||path==="/api/channel/telegram")return service(req,env,path);
   if(!["GET","POST","HEAD"].includes(req.method))return fail("Method not supported",405);
   if(post&&(req.headers.get("origin")!==url.origin||req.headers.get("X-Ticket-Desk")!=="1"))return fail("Invalid request",403);
-  if(post&&Number(req.headers.get("content-length")||0)>2048)return fail("Request too large",413);
+  // Feedback may be Bangla text, three bytes a character.
+  if(post&&Number(req.headers.get("content-length")||0)>(path==="/api/feedback"?8192:2048))return fail("Request too large",413);
   if(!path.startsWith("/api/")){
     if(path==="/unlock.html")return Response.redirect(url.origin+"/",302);
     const target=path==="/" ? "/index.html" : path;
@@ -128,6 +218,10 @@ async function handle(req,env,ctx){
   if(path==="/api/channels"||path.startsWith("/api/channels/"))return channels(req,env,ctx,id,path);
   if(!cookie&&post)return fail("Allow cookies and reload ShowBell to save your alert.");
   const row=id?await read(db,id):null;
+  if(path==="/api/feedback"&&post){
+    const {status,detail}=await submitFeedback(req,db,id,row,limit);
+    return status===200?json({ok:true}):fail(detail,status);
+  }
   if(!post){
       if(path==="/api/showtimes"&&id){
         const slug=url.searchParams.get("film");
@@ -146,7 +240,7 @@ async function handle(req,env,ctx){
         }
       }
     if(path==="/api/notices")return json(await websiteNotices(site,row||{}));
-    if(path==="/api/status")return json({...snapshot(row),plan:await planFor(db,row)});
+    if(path==="/api/status")return json({...snapshot(row,await checkFor(db,row)),plan:await planFor(db,row)});
     if(path==="/api/seats"&&url.searchParams.get("trial")==="1"&&id){
       const trial=await read(db,"trial:"+id);
       const showId=url.searchParams.get("id");
@@ -204,40 +298,53 @@ async function handle(req,env,ctx){
     return json({ok:true});
   }
   if(path==="/api/preferences"&&row?.watch){
-    const {zone,period}=await req.json();
-    if(!validPrefs(zone,period))return fail("Choose a preferred area and time.");
-    const watch={...JSON.parse(row.watch),zone,period};
-    await run(db,"UPDATE alerts SET watch=? WHERE device=? AND started=?",JSON.stringify(watch),id,row.started);
+    const {zone,period,days=[],again=true}=await req.json();
+    if(!validPrefs(zone,period,days,again))return fail("Choose a preferred area, time and days.");
+    const watch={...JSON.parse(row.watch),zone,period,days:[...days].sort((a,b)=>a-b),again};
+    // A wider day choice can match shows that are already on sale. Recheck this watch now.
+    await run(db,"UPDATE alerts SET watch=?,updated=NULL WHERE device=? AND started=?",JSON.stringify(watch),id,row.started);
+    ctx.waitUntil(recheck(db,env,watch.id,id));
     return json({ok:true});
   }
   if(path==="/api/watch"){
-    const {film,branches,count,zone="middle-center",period="any"}=await req.json();
-    if(!validPrefs(zone,period))return fail("Choose a preferred area and time.");
+    const {film,branches,count,zone="middle-center",period="any",days=[],again=true}=await req.json();
+    if(!validPrefs(zone,period,days,again))return fail("Choose a preferred area, time and days.");
     if(!Array.isArray(branches)||!branches.length||branches.length>locations.length||
        !branches.every(i=>Number.isInteger(i)&&locations[i])||!Number.isInteger(count)||count<1||count>10)return fail("Choose a branch and 1–10 tickets.");
     const movie=(await movies()).find(f=>f.slug===film);
     if(!movie)return fail("Refresh the catalogue first.");
-    const watch={film,branches:[...new Set(branches)],count,title:movie.title,id:movie.id,zone,period};
+    const watch={film,branches:[...new Set(branches)],count,title:movie.title,id:movie.id,zone,period,days:[...days].sort((a,b)=>a-b),again};
     const started=Date.now();
-    await run(db,"INSERT INTO alerts(device,watch,started,status,expires) VALUES(?,?,?,'Checking the schedule…',?) ON CONFLICT(device) DO UPDATE SET watch=excluded.watch,started=excluded.started,expires=excluded.expires,updated=NULL,alerted=NULL,hits=NULL,lease=0,status=excluded.status,delivery=NULL,due=NULL",
+    await run(db,"INSERT INTO alerts(device,watch,started,status,expires) VALUES(?,?,?,'Checking the schedule…',?) ON CONFLICT(device) DO UPDATE SET watch=excluded.watch,started=excluded.started,expires=excluded.expires,updated=NULL,alerted=NULL,notified=NULL,seen=NULL,fresh=NULL,recheck=NULL,hits=NULL,lease=0,status=excluded.status,delivery=NULL,due=NULL",
       id,JSON.stringify(watch),started,now()+lifetime);
     const fresh=await read(db,id);
-    ctx.waitUntil(check(db,fresh,new Map(),env));
+    ctx.waitUntil(recheck(db,env,movie.id,id));
     return json(snapshot(fresh));
   }
   if(path==="/api/stop"){
-    await run(db,"UPDATE alerts SET watch=NULL,started=NULL,alerted=NULL,hits=NULL,due=NULL,lease=0 WHERE device=?",id);
+    await run(db,"UPDATE alerts SET watch=NULL,started=NULL,alerted=NULL,notified=NULL,seen=NULL,fresh=NULL,recheck=NULL,hits=NULL,due=NULL,lease=0 WHERE device=?",id);
     return json({active:false});
   }
   return fail("Not found",404);
 }
-function validPrefs(zone,period){
-  return typeof zone==="string"&&/^(middle|back)-(left|center|right)$/.test(zone)&&["any","day","evening"].includes(period);
+function validPrefs(zone,period,days=[],again=true){
+  return typeof zone==="string"&&/^(middle|back)-(left|center|right)$/.test(zone)&&["any","day","evening"].includes(period)&&
+    validDays(days)&&typeof again==="boolean";
+}
+// Check one browser's watch right away, outside the shared schedule.
+async function recheck(db,env,movie,device){
+  const inventory=new Map();
+  await release(db,env,await checkMovie(db,movie,inventory,{device}),inventory);
 }
 export default {
   async fetch(req,env,ctx){
     try{return await handle(req,env,ctx)}
     catch{return fail("ShowBell could not finish the check. Please retry.",503)}
   },
-  async scheduled(event,env){await Promise.all([tick(env.DB,env),retryPlans(env.DB,env),cleanupChannels(env.DB),flushTelegram(env)])}
+  async scheduled(event,env,ctx){
+    // One failing task must not hold back the others or the delivery that follows.
+    const tasks=await Promise.allSettled([tick(env.DB,env),retryPlans(env.DB,env),cleanupChannels(env.DB)]);
+    for(const r of tasks)if(r.status==="rejected")console.error("Scheduled task failed:",r.reason?.stack||r.reason);
+    await fanOut(env,ctx?.exports?.Deliver||env.SELF);
+  }
 };
