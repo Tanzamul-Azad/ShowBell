@@ -1,6 +1,6 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {eligible,venueIds,rank,layout,preferredShows,recommend,priceGuide} from "./cinema.mjs";
+import {eligible,venueIds,locations,rank,layout,preferredShows,recommend,priceGuide} from "./cinema.mjs";
 import {planFor,startPlan,retryPlans} from "./plans.mjs";
 import worker,{tick} from "./worker.mjs";
 import {pushInfo,validSub} from "./push.mjs";
@@ -24,7 +24,7 @@ test("avoid front and prefer adjacent over split",()=>{
   assert.match(rank(seats,2,{premium:45000})[0],/^C1 C2 .*900$/);
   assert.match(rank(seats.slice(0,6),2,{premium:45000})[0],/^SPLIT/);
 });
-const migrations=["schema.sql","push.sql","devices.sql","plans.sql","channels.sql","recovery.sql","trial.sql","scale.sql","feedback.sql"];
+const migrations=["schema.sql","push.sql","devices.sql","plans.sql","channels.sql","recovery.sql","trial.sql","scale.sql","feedback.sql","bot.sql"];
 function database(t){
   const db=new DatabaseSync(":memory:");
   t.after(()=>db.close());
@@ -694,7 +694,8 @@ test("weekday filter waits for a matching day and an alert can repeat only for n
   assert.match(chats[0].text,/\nSeats: B2, B3 · Premium\nPrice: BDT 500 each · BDT 1,000 total for 2, before fees\n/);
   assert.match(chats[0].text,/Book B2 B3 on Star Cineplex\. Opens this show's seat map; tap those seats, then pay:\nhttps:\/\/starcineplex\.com\/shows\//);
   assert.equal(chats[0].reply_markup.inline_keyboard[0][0].text,"Book B2 B3 on Star Cineplex");
-  assert.equal(chats[0].reply_markup.inline_keyboard[1][0].text,"Review seats in ShowBell");
+  assert.deepEqual(chats[0].reply_markup.inline_keyboard[1],[{text:"Other seats",callback_data:"S:1:"+sample.id},{text:"Other shows",callback_data:"L:1:0"}]);
+  assert.equal(chats[0].reply_markup.inline_keyboard[2][0].text,"Review seats in ShowBell");
   listed=[priced,later];
   await tick(D1,env);
   assert.equal(friday(later),other);
@@ -813,4 +814,226 @@ test("fan-out spreads a large release over parallel deliveries and stops when no
   assert.equal(await fanOut(env,target),0);
   assert.equal(runs,8);
   assert.equal(await fanOut(env,undefined),0);
+});
+
+// A Telegram chat with the bot. It checks every screen against Telegram's own limits.
+const comingId="dded1001-0000-0000-0000-00000000000a",showingId="dded1001-0000-0000-0000-00000000000b";
+async function botChat(t,{id=123}={}){
+  const {db,D1}=database(t),env={DB:D1,TELEGRAM_BOT_TOKEN:"fake"},secret=await hash("showbell-webhook-fake");
+  const world={down:false,shows:[],films:[{id:showingId,slug:"now",title:{en:"Showing Film"},isNowShowing:true},{id:comingId,slug:"soon",title:{en:"Coming Film"},isUpcoming:true}],calls:[]};
+  t.mock.method(globalThis,"fetch",async(url,options)=>{
+    if(url.includes("api.telegram.org")){
+      world.calls.push({method:url.split("/").at(-1),...JSON.parse(options.body)});
+      return Response.json({ok:true,result:true});
+    }
+    if(world.down)return new Response(null,{status:503});
+    if(url.includes("/movies?"))return Response.json(world.films);
+    if(url.endsWith("/availability"))return Response.json({showId:url.split("/").at(-2),seats:chairs});
+    if(url.includes("/shows?date="))return Response.json([{...priced,venueId:venueIds[0]},{...priced,pricing:[{category:"vip",price:90000}]}]);
+    if(url.includes("/shows?movieId="))return Response.json(world.shows.filter(s=>url.endsWith(s.movieId)));
+    return Response.json([]);
+  });
+  const send=async(body,token=secret)=>{
+    const pending=[];
+    const res=await worker.fetch(new Request("https://showbell.pages.dev/api/channel/telegram",{method:"POST",body:JSON.stringify(body),
+      headers:{"X-Telegram-Bot-Api-Secret-Token":token}}),env,{waitUntil:p=>pending.push(p)});
+    const view=await res.json();
+    await Promise.all(pending);
+    view.status=res.status;
+    view.buttons=(view.reply_markup?.inline_keyboard||[]).flat();
+    for(const b of view.buttons){
+      assert.ok(b.text&&Boolean(b.url)!==Boolean(b.callback_data),JSON.stringify(b));
+      assert.ok(!b.callback_data||Buffer.byteLength(b.callback_data)<=64,b.callback_data);
+    }
+    assert.ok((view.text||"").length<=4096);
+    return view;
+  };
+  const chat=(who=id)=>({id:who,type:"private"});
+  const say=(text,who=id)=>send({message:{message_id:1,text,chat:chat(who),from:{id:who}}});
+  const press=(data,who=id,from=who)=>send({callback_query:{id:"q",data,from:{id:from},message:{message_id:7,chat:chat(who)}}});
+  const tap=(view,label,who=id)=>{
+    const b=view.buttons.find(b=>b.text===label||b.text==="✓ "+label);
+    assert.ok(b,label+" not in "+view.buttons.map(b=>b.text).join(" | "));
+    return press(b.callback_data,who);
+  };
+  return {db,D1,env,world,send,say,press,tap};
+}
+const setAlert=async({say,tap},film="Coming Film · Coming soon")=>{
+  let view=await tap(await say("/new"),film);
+  if(!view.buttons.some(b=>b.text==="✓ "+locations[1]))view=await tap(view,locations[1]);
+  view=await tap(await tap(view,"Next ›"),"2");
+  return tap(await tap(view,"Next ›"),"Start alert");
+};
+test("the Telegram bot sets an alert, delivers it and shows other seats without the website",async t=>{
+  const {db,D1,env,world,say,press,tap}=await botChat(t);
+  const home=await say("/start");
+  assert.equal(home.method,"sendMessage");
+  assert.deepEqual(home.buttons.map(b=>b.text),["Set an alert"]);
+  let view=await tap(home,"Set an alert");
+  assert.equal(view.method,"editMessageText");assert.equal(view.message_id,7);
+  assert.deepEqual(view.buttons.map(b=>b.text),["Coming Film · Coming soon","Showing Film · Now showing"]);
+  assert.deepEqual((await say("coming f")).buttons.map(b=>b.text),["Coming Film · Coming soon"]);
+  assert.match((await say("nothing like it")).text,/No film matches/);
+  view=await tap(view,"Coming Film · Coming soon");
+  assert.deepEqual(await press("next").then(v=>[v.method,v.text]),["answerCallbackQuery","Choose at least one branch."]);
+  view=await tap(view,locations[0]);view=await tap(view,locations[1]);
+  view=await tap(await tap(view,"Next ›"),"2");
+  assert.deepEqual(view.buttons.map(b=>b.text),["✓ Any class","Premium · BDT 500","VIP · BDT 900","Next ›"]);
+  view=await tap(await tap(view,"Premium · BDT 500"),"Next ›");
+  assert.match(view.text,/Branches: Bashundhara City, Shimanto Shambhar\nTickets: 2\nSeat class: Premium\nDays: Any day/);
+  view=await tap(await tap(await tap(view,"Days"),"Thu"),"Done ›");
+  view=await tap(await tap(view,"Showtime"),"5 PM or later");
+  view=await tap(await tap(view,"Seat area"),"Back center");
+  assert.match(view.text,/Days: Thu\nShowtime: 5 PM or later\nSeat area: Back center/);
+  assert.equal(db.prepare("SELECT count(*) n FROM alerts").get().n,0,"nothing starts before Start alert");
+  view=await tap(view,"Start alert");
+  assert.match(view.text,/^Alert is on\./);
+  const row=db.prepare("SELECT * FROM alerts").get(),saved=JSON.parse(row.watch);
+  assert.match(row.device,/^tg:[0-9a-f]{64}:0$/);
+  assert.deepEqual({...saved},{film:"soon",branches:[0,1],count:2,title:"Coming Film",id:comingId,zone:"back-center",period:"evening",days:[4],again:true,classes:["premium"]});
+  // A second tap on the old button does not start it twice.
+  assert.match((await press("start")).text,/^Coming Film\n2 tickets · Premium/);
+  assert.equal(db.prepare("SELECT count(*) n FROM alerts").get().n,1);
+  world.shows=[{...priced,movieId:comingId}];world.calls.length=0;
+  await tick(D1,env);
+  const alert=world.calls.find(c=>c.method==="sendMessage");
+  assert.equal(alert.chat_id,"123");
+  assert.match(alert.text,/^Coming Film · tickets are open\n/);
+  const [seats,shows]=alert.reply_markup.inline_keyboard[1];
+  // From an alert the answer is a new message, so the alert itself stays in the chat.
+  view=await press(seats.callback_data);
+  assert.equal(view.method,"sendMessage");
+  assert.match(view.text,/Thu, 1 Jan, 1:10 PM 2D\n\nBest open seats for 2 in Premium:\n1\. C\d, C\d · Premium · BDT 500 each/);
+  assert.equal(view.buttons[0].url,"https://starcineplex.com/shows/"+sample.id+"/seats");
+  assert.equal((await tap(view,"Refresh seats")).method,"editMessageText");
+  view=await press(shows.callback_data);
+  assert.equal(view.method,"sendMessage");
+  assert.deepEqual(view.buttons.map(b=>b.text),["1:10 PM 2D · Shimanto Shambhar"]);
+  assert.match((await press(view.buttons[0].callback_data)).text,/Best open seats/);
+  // Shows are listed a day at a time. Only Thursdays match this alert, and a full day continues on a second page.
+  world.shows=[...Array.from({length:13},(_,i)=>({...priced,movieId:comingId,id:sample.id.slice(0,-2)+(10+i),time:String(9+Math.floor(i/4)).padStart(2,"0")+":"+(10+i%4)})),
+    {...priced,movieId:comingId,id:sample.id.slice(0,-2)+"50",date:"2099-01-08"}];
+  view=await press(shows.callback_data);
+  assert.match(view.text,/^Coming Film\nThu, 1 Jan\n\n14 shows have room for 2 tickets over 2 days\./);
+  assert.equal(view.buttons.length,13);
+  view=await tap(view,"Later ›");
+  assert.deepEqual(view.buttons.map(b=>b.text),["12:10 PM 2D · Shimanto Shambhar","‹ Earlier","Thu, 8 Jan ›"]);
+  view=await tap(view,"Thu, 8 Jan ›");
+  assert.match(view.text,/^Coming Film\nThu, 8 Jan\n/);
+  view=await tap(await say("/alerts"),"Stop");
+  assert.match(view.text,/^Stopped\. No more alerts for Coming Film/);
+  assert.equal(db.prepare("SELECT watch FROM alerts").get().watch,null);
+  assert.match((await press(seats.callback_data)).text,/That alert has changed/);
+});
+test("a chat sees only its own alerts and the bot ignores groups, forged and foreign presses",async t=>{
+  const bot=await botChat(t),{db,send,say,press}=bot;
+  await setAlert(bot);
+  const {started,watch:before}=db.prepare("SELECT started,watch FROM alerts").get();
+  assert.match((await say("/alerts",999)).text,/No alerts yet/);
+  for(const name of ["x","e","l"])assert.doesNotMatch((await press(name+":"+started+(name==="l"?":0":""),999)).text||"",/Coming Film/);
+  assert.equal(db.prepare("SELECT watch FROM alerts").get().watch,before);
+  const message={message_id:7,chat:{id:123,type:"private"}};
+  assert.equal((await send({callback_query:{id:"q",data:"x:"+started,from:{id:123},message}},"wrong")).status,403);
+  assert.equal((await press("x:"+started,123,999)).method,undefined);
+  assert.equal((await send({callback_query:{id:"q",data:"x:"+started,from:{id:123},message:{...message,chat:{id:123,type:"group"}}}})).method,undefined);
+  for(const odd of [{},{callback_query:{id:"q",from:{id:123},message}},{message:{...message,from:{id:123},photo:[]}}])assert.equal((await send(odd)).status,200);
+  assert.equal(db.prepare("SELECT watch FROM alerts").get().watch,before);
+  // Malformed button data falls back to the start screen.
+  for(const data of ["b:99","n:0","n:11","d:7","z:front","go:nowhere","s:1:../x","f:abc","","x:' OR 1=1"])assert.equal((await press(data)).status,200,data);
+  assert.equal(db.prepare("SELECT watch FROM alerts").get().watch,before);
+});
+test("the bot changes alerts linked from a browser, keeps announced shows and holds three alerts",async t=>{
+  const bot=await botChat(t),{db,env,D1,world,say,tap,press}=bot;
+  db.prepare("INSERT INTO alerts(device,started,watch) VALUES('browser',42,?)").run(JSON.stringify({...watch,id:showingId,film:"now",title:"Showing Film",branches:[1]}));
+  db.exec("INSERT INTO channels(device,kind,destination,confirmed,expires,optout) VALUES('browser','telegram','123',1,unixepoch()+9000,'x')");
+  world.shows=[{...priced,movieId:showingId}];
+  await tick(D1,env);
+  assert.equal(world.calls.filter(c=>c.method==="sendMessage").length,1);
+  let view=await say("/alerts");
+  assert.match(view.text,/^Showing Film\n2 tickets · Any class · Shimanto Shambhar\n[^]*Linked from your browser\.$/);
+  // Changing only a preference does not announce the same show again.
+  view=await tap(await tap(view,"Change"),"Alert me again: On");
+  view=await tap(await tap(await tap(view,"Alert me again: Off"),"Seat area"),"Back left");
+  assert.match((await tap(view,"Save changes")).text,/^Changes saved\./);
+  let row=db.prepare("SELECT * FROM alerts WHERE device='browser'").get();
+  assert.equal(row.started,42);assert.equal(JSON.parse(row.watch).zone,"back-left");
+  await tick(D1,env);
+  assert.equal(world.calls.filter(c=>c.method==="sendMessage").length,1);
+  // Choosing the same film again opens that alert. A new ticket count starts it over.
+  view=await tap(await say("/new"),"Showing Film · Now showing");
+  assert.match(view.text,/^You already have an alert for this film/);
+  await tap(await tap(await tap(view,"Tickets"),"1"),"Save changes");
+  row=db.prepare("SELECT * FROM alerts WHERE device='browser'").get();
+  assert.equal(JSON.parse(row.watch).count,1);assert.notEqual(row.started,42);
+  assert.equal(world.calls.filter(c=>c.method==="sendMessage").length,2);
+  const ids=[1,2,3,4].map(n=>"dded1001-0000-0000-0000-0000000001"+String(n).padStart(2,"0"));
+  world.films=ids.map((id,i)=>({id,slug:"extra-"+i,title:{en:"Extra "+i},isUpcoming:true}));
+  for(let i=0;i<3;i++)assert.match((await setAlert(bot,"Extra "+i+" · Coming soon")).text,/^Alert is on/);
+  assert.match((await tap(await say("/new"),"Extra 3 · Coming soon")).text,/You have 3 alerts set in this chat/);
+  view=await say("/alerts");
+  assert.equal(view.buttons.length,13);
+  await tap(view,"3 · Stop");
+  assert.match((await setAlert(bot,"Extra 3 · Coming soon")).text,/^Alert is on/);
+  assert.match((await say("/stop")).text,/^Disconnected/);
+  assert.deepEqual(db.prepare("SELECT device FROM alerts WHERE watch IS NOT NULL").all().map(r=>r.device),["browser"]);
+  assert.equal(db.prepare("SELECT count(*) n FROM channels").get().n,0);
+  assert.match((await say("/alerts")).text,/No alerts yet/);
+  assert.equal((await press("next")).buttons[0].text,"Set an alert","an unfinished setup is gone too");
+});
+test("the bot answers calmly when the cinema is down and keeps the choices made so far",async t=>{
+  const bot=await botChat(t),{db,D1,env,world,say,tap,press}=bot;
+  let view=await tap(await say("/new"),"Coming Film · Coming soon");
+  // Slow draft reads make taps that arrive together really collide. All of them must count.
+  env.DB={...D1,prepare(sql){
+    const s=D1.prepare(sql);
+    if(!sql.startsWith("SELECT draft"))return s;
+    return {bind(...v){s.bind(...v);return this},async first(){const row=s.first();await new Promise(r=>setTimeout(r,20));return row}};
+  }};
+  await Promise.all([0,1,2,3].map(i=>press("b:"+i)));
+  assert.deepEqual(JSON.parse(db.prepare("SELECT draft FROM bot_drafts").get().draft).branches,[0,1,2,3]);
+  view=await tap(await press("go:review"),"Tickets");
+  view=await tap(view,"2");
+  view=await press("go:review");
+  world.down=true;
+  const failed=await press("start");
+  assert.equal(failed.status,200);assert.equal(failed.method,"answerCallbackQuery");
+  assert.equal(db.prepare("SELECT count(*) n FROM bot_drafts").get().n,1);
+  assert.match((await say("/new")).text,/did not answer/);
+  world.down=false;
+  const both=await Promise.all([press("start"),press("start")]);
+  assert.equal(both.filter(v=>/^Alert is on/.test(v.text)).length,1,"a double tap starts one alert");
+  assert.equal(db.prepare("SELECT count(*) n FROM alerts").get().n,1);
+  const {started}=db.prepare("SELECT started FROM alerts").get();
+  assert.match((await press("l:"+started+":0")).text,/No matching shows are on sale/);
+  world.down=true;
+  view=await press("l:"+started+":0");
+  assert.equal(view.buttons[0].callback_data,"l:"+started+":0");
+  for(let i=0;i<70;i++)view=await press("mine");
+  assert.match(view.text,/Slow down/);
+});
+test("button presses are switched on once, only for this site's own webhook",async t=>{
+  const run=async(hook,fails=0)=>{
+    const {db,D1}=database(t),calls=[];
+    t.mock.method(globalThis,"fetch",async(url,options)=>{
+      if(!url.includes("api.telegram.org"))return Response.json([]);
+      const method=url.split("/").at(-1);calls.push({method,...JSON.parse(options.body)});
+      if(method==="getWebhookInfo")return fails-->0?new Response(null,{status:502}):Response.json({result:hook});
+      return Response.json({result:true});
+    });
+    const {prepareBot}=await import("./bot.mjs?fresh="+Math.random());
+    const go=()=>prepareBot({DB:D1,TELEGRAM_BOT_TOKEN:"fake"});
+    return {calls,go,db};
+  };
+  const url="https://showbell.pages.dev/api/channel/telegram";
+  let {calls,go}=await run({url,allowed_updates:["message"]},1);
+  await assert.rejects(go());
+  await go();await go();
+  assert.deepEqual(calls.map(c=>c.method),["getWebhookInfo","getWebhookInfo","setWebhook","setMyCommands"]);
+  assert.deepEqual(calls[2],{method:"setWebhook",url,allowed_updates:["message","callback_query"],secret_token:await hash("showbell-webhook-fake")});
+  ({calls,go}=await run({url,allowed_updates:["message","callback_query"]}));
+  await go();
+  assert.deepEqual(calls.map(c=>c.method),["getWebhookInfo","setMyCommands"]);
+  ({calls,go}=await run({url:"https://example.org/bot",allowed_updates:["message"]}));
+  await go();
+  assert.deepEqual(calls.map(c=>c.method),["getWebhookInfo"]);
 });

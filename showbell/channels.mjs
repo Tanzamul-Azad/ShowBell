@@ -1,7 +1,7 @@
 import {movies,locations,classLabel} from "./cinema.mjs";
 import {emailTemplate} from "./email.mjs";
 import {feedbackDue,feedbackSent,cleanupFeedback} from "./feedback.mjs";
-const origin="https://showbell.pages.dev";
+export const origin="https://showbell.pages.dev";
 const now=()=>Math.floor(Date.now()/1000);
 const key=()=>crypto.randomUUID().replaceAll("-","");
 const stmt=(db,sql,...args)=>db.prepare(sql).bind(...args);
@@ -88,8 +88,8 @@ export async function notifyRecovery(db,job,state,env){
 }
 const showLine=s=>s.branch+" · "+s.day+", "+s.label;
 const weekdays=["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
-const dayOf=s=>(Number.isInteger(s.weekday)?weekdays[s.weekday]+", ":"")+s.day;
-const bdt=paisa=>"BDT "+(paisa/100).toLocaleString("en-US");
+export const dayOf=s=>(Number.isInteger(s.weekday)?weekdays[s.weekday]+", ":"")+s.day;
+export const bdt=paisa=>"BDT "+(paisa/100).toLocaleString("en-US");
 // Seats, class and price of a suggested group. Older alerts only kept the label.
 export function seatInfo(pick,count){
   if(!pick?.codes?.length)return null;
@@ -175,11 +175,13 @@ async function claim(db,kind,count){
       body+=trial?"\n\nYour regular alert is unchanged. No seats held.":"\n\nAvailability can change. No seats are held.";
       if(!trial)link=review;
       if(seat)details.bookLabel="Book "+seat.codes.join(" ")+" on Star Cineplex";
+      // The bot answers these in the chat. m.started ties them to this alert.
+      if(booking&&!trial)details.look=[{text:"Other seats",callback_data:"S:"+m.started+":"+show.id},{text:"Other shows",callback_data:"L:"+m.started+":0"}];
     }
     if(kind==="email"&&(event==="verify"||event==="test"))body+="\n\nNot in your inbox? Mark this email Not spam and add this sender to your contacts so ticket alerts arrive on time.";
-    if(event!=="verify")body+=kind==="email"?"\n\nStop these alerts\n"+origin+"/#unsubscribe="+m.optout:"\n\nSend /stop to disconnect.";
+    if(event!=="verify")body+=kind==="email"?"\n\nStop these alerts\n"+origin+"/#unsubscribe="+m.optout:"\n\nSee, change or stop alerts: /alerts";
     const htmlBody=kind==="email"?emailTemplate(event,{...details,booking,optout:m.optout}):undefined;
-    jobs.push({id,to,subject,body,event,htmlBody,...(kind==="telegram"&&booking?{booking,review:link,bookLabel:details.bookLabel}:{})});
+    jobs.push({id,to,subject,body,event,htmlBody,...(kind==="telegram"&&booking?{booking,review:link,bookLabel:details.bookLabel,look:details.look}:{})});
   }
   return jobs;
 }
@@ -202,7 +204,7 @@ async function mailWorker(req,db){
   // Older senders ignore feedback; ShowBell.gs mails it to its own account.
   return reply({jobs,feedback:await feedbackDue(db,remaining-jobs.length)});
 }
-async function telegram(env,method,data){
+export async function telegram(env,method,data){
   const res=await fetch("https://api.telegram.org/bot"+env.TELEGRAM_BOT_TOKEN+"/"+method,{
     method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data),signal:AbortSignal.timeout(8000)});
   if(!res.ok)return null;
@@ -229,7 +231,7 @@ export async function flushTelegram(env,{limit=8,pace=ms=>new Promise(r=>setTime
     await Promise.all(jobs.slice(i,i+4).map(async job=>{
       if(wait)return finish(env.DB,job.id,"telegram",false,{retryAfter:wait});
       const buttons=job.booking?[[{text:job.bookLabel||"Book on Star Cineplex",url:job.booking}],
-        ...(job.review?[[{text:"Review seats in ShowBell",url:job.review}]]:[])]:null;
+        ...(job.look?[job.look]:[]),...(job.review?[[{text:"Review seats in ShowBell",url:job.review}]]:[])]:null;
       const result=await sendTelegram(env,{chat_id:job.to,text:job.body,
         reply_markup:buttons?{inline_keyboard:buttons}:undefined,link_preview_options:{is_disabled:true}});
       if(result.retryAfter)wait=result.retryAfter;
@@ -240,31 +242,10 @@ export async function flushTelegram(env,{limit=8,pace=ms=>new Promise(r=>setTime
   }
   return jobs.length;
 }
-async function hook(req,env){
-  const db=env.DB;
-  if(!env.TELEGRAM_BOT_TOKEN||req.headers.get("X-Telegram-Bot-Api-Secret-Token")!==await hash("showbell-webhook-"+env.TELEGRAM_BOT_TOKEN))return fail("Unauthorized",403);
-  const {message:m}=await req.json();
-  if(m?.chat?.type!=="private"||!Number.isSafeInteger(m.chat.id)||m.chat.id<=0||m.chat.id!==m.from?.id||m.from.is_bot)return reply();
-  const id=String(m.chat.id);
-  const answer=text=>reply({method:"sendMessage",chat_id:m.chat.id,text});
-  if(m.text==="/stop"){
-    await run(db,"DELETE FROM channels WHERE destination=? AND kind='telegram'",id);
-    return answer("Disconnected from ShowBell.");
-  }
-  const code=m.text?.match(/^\/start ([a-f0-9]{32})$/)?.[1];
-  if(!code){
-    if(m.text!=="/start")return reply();
-    const linked=await first(db,"SELECT 1 FROM channels WHERE kind='telegram' AND destination=? AND confirmed IS NOT NULL AND expires>?",id,now());
-    if(linked)return answer("ShowBell is connected. Watch a film in your linked browser to receive ticket alerts here. Send /stop to disconnect.");
-    return answer("In the browser where you watch films, open "+origin+"/?telegram=1 and choose Connect Telegram. Open the private link and tap Start.");
-  }
-  const ok=await run(db,"UPDATE channels SET destination=?,confirmed=?,challenge=NULL,deadline=NULL,expires=? WHERE kind='telegram' AND challenge=? AND deadline>? AND confirmed IS NULL",id,now(),now()+lifetime,await hash(code),now());
-  return answer(ok?"ShowBell connected. Your ticket alerts will arrive here. Send /stop to disconnect.":"Link expired or used. Connect again from ShowBell.");
-}
-export async function service(req,env,path){
+export async function service(req,env){
   if(req.method!=="POST")return fail("POST required",405);
   if(Number(req.headers.get("content-length"))>16384)return fail("Too large",413);
-  return path==="/api/mail-worker"?mailWorker(req,env.DB):hook(req,env);
+  return mailWorker(req,env.DB);
 }
 export async function channels(req,env,ctx,device,path){
   const db=env.DB,t=now();
@@ -336,6 +317,6 @@ export async function channels(req,env,ctx,device,path){
 }
 export async function cleanupChannels(db){
   if(now()%3600>=60)return;
-  for(const table of ["channels","channel_messages","channel_limits"])await run(db,"DELETE FROM "+table+" WHERE expires<=?",now());
+  for(const table of ["channels","channel_messages","channel_limits","bot_drafts"])await run(db,"DELETE FROM "+table+" WHERE expires<=?",now());
   await cleanupFeedback(db);
 }

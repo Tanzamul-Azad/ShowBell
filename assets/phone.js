@@ -1511,6 +1511,7 @@ function alertMethods(token="",focusEmail=false,telegramMode=""){
       node(area,"strong",email?"Email · Backup":"Telegram · Recommended");
       if(item.connected){
         node(area,"p",(email?item.address:"Private chat")+" · "+(item.ready?"Connected":"Service unavailable"));
+        if(!email&&item.ready)node(area,"small","You can set and change alerts in the chat too. Send /new or /alerts.");
         const actions=node(area,"div","","inline");
         if(item.ready)action(actions,"Send test",async()=>{
           await api("channels/test",{kind});

@@ -1,5 +1,6 @@
 import {websiteNotices} from "./notices.mjs";
 import {channels,service,flushTelegram,cleanupChannels,limit} from "./channels.mjs";
+import {bot,prepareBot} from "./bot.mjs";
 import {submitFeedback} from "./feedback.mjs";
 import {site,locations,venueIds,movies,prices,hallLabels,seatsFor,recommend,matches,validDays,validClasses} from "./cinema.mjs";
 import {schedule} from "./recovery.mjs";
@@ -188,7 +189,8 @@ export async function tick(db,env={}){
 async function handle(req,env,ctx){
   const db=env.DB, url=new URL(req.url), path=url.pathname;
   const post=req.method==="POST";
-  if(path==="/api/mail-worker"||path==="/api/channel/telegram")return service(req,env,path);
+  if(path==="/api/mail-worker")return service(req,env);
+  if(path==="/api/channel/telegram")return bot(req,env,ctx,watches);
   if(!["GET","POST","HEAD"].includes(req.method))return fail("Method not supported",405);
   if(post&&(req.headers.get("origin")!==url.origin||req.headers.get("X-Ticket-Desk")!=="1"))return fail("Invalid request",403);
   // Feedback may be Bangla text, three bytes a character.
@@ -301,31 +303,15 @@ async function handle(req,env,ctx){
     return json({ok:true});
   }
   if(path==="/api/preferences"&&row?.watch){
-    const {zone,period,days=[],again=true,classes=[]}=await req.json();
-    if(!validPrefs(zone,period,days,again,classes))return fail("Choose a preferred area, time and days.");
-    const watch={...JSON.parse(row.watch),zone,period,days:[...days].sort((a,b)=>a-b),again,classes};
-    // A wider day choice can match shows that are already on sale. Recheck this watch now.
-    await run(db,"UPDATE alerts SET watch=?,updated=NULL WHERE device=? AND started=?",JSON.stringify(watch),id,row.started);
-    ctx.waitUntil(recheck(db,env,watch.id,id));
-    return json({ok:true});
+    const {detail}=await preferWatch(db,env,ctx,id,row,await req.json());
+    return detail?fail(detail):json({ok:true});
   }
   if(path==="/api/watch"){
-    const {film,branches,count,zone="middle-center",period="any",days=[],again=true,classes=[]}=await req.json();
-    if(!validPrefs(zone,period,days,again,classes))return fail("Choose a preferred area, time and days.");
-    if(!Array.isArray(branches)||!branches.length||branches.length>locations.length||
-       !branches.every(i=>Number.isInteger(i)&&locations[i])||!Number.isInteger(count)||count<1||count>10)return fail("Choose a branch and 1–10 tickets.");
-    const movie=(await movies()).find(f=>f.slug===film);
-    if(!movie)return fail("Refresh the catalogue first.");
-    const watch={film,branches:[...new Set(branches)],count,title:movie.title,id:movie.id,zone,period,days:[...days].sort((a,b)=>a-b),again,classes};
-    const started=Date.now();
-    await run(db,"INSERT INTO alerts(device,watch,started,status,expires) VALUES(?,?,?,'Checking the schedule…',?) ON CONFLICT(device) DO UPDATE SET watch=excluded.watch,started=excluded.started,expires=excluded.expires,updated=NULL,alerted=NULL,notified=NULL,seen=NULL,fresh=NULL,recheck=NULL,hits=NULL,lease=0,status=excluded.status,delivery=NULL,due=NULL",
-      id,JSON.stringify(watch),started,now()+lifetime);
-    const fresh=await read(db,id);
-    ctx.waitUntil(recheck(db,env,movie.id,id));
-    return json(snapshot(fresh));
+    const {detail,row:fresh}=await startWatch(db,env,ctx,id,await req.json());
+    return detail?fail(detail):json(snapshot(fresh));
   }
   if(path==="/api/stop"){
-    await run(db,"UPDATE alerts SET watch=NULL,started=NULL,alerted=NULL,notified=NULL,seen=NULL,fresh=NULL,recheck=NULL,hits=NULL,due=NULL,lease=0 WHERE device=?",id);
+    await stopWatch(db,id);
     return json({active:false});
   }
   return fail("Not found",404);
@@ -334,6 +320,31 @@ function validPrefs(zone,period,days=[],again=true,classes=[]){
   return typeof zone==="string"&&/^(middle|back)-(left|center|right)$/.test(zone)&&["any","day","evening"].includes(period)&&
     validDays(days)&&typeof again==="boolean"&&validClasses(classes);
 }
+// The site and the Telegram bot start, change and stop watches the same way. A detail explains a refusal.
+async function startWatch(db,env,ctx,id,{film,branches,count,zone="middle-center",period="any",days=[],again=true,classes=[]}){
+  if(!validPrefs(zone,period,days,again,classes))return {detail:"Choose a preferred area, time and days."};
+  if(!Array.isArray(branches)||!branches.length||branches.length>locations.length||
+     !branches.every(i=>Number.isInteger(i)&&locations[i])||!Number.isInteger(count)||count<1||count>10)return {detail:"Choose a branch and 1–10 tickets."};
+  const movie=(await movies()).find(f=>f.slug===film);
+  if(!movie)return {detail:"Refresh the catalogue first."};
+  const watch={film,branches:[...new Set(branches)],count,title:movie.title,id:movie.id,zone,period,days:[...days].sort((a,b)=>a-b),again,classes};
+  const started=Date.now();
+  await run(db,"INSERT INTO alerts(device,watch,started,status,expires) VALUES(?,?,?,'Checking the schedule…',?) ON CONFLICT(device) DO UPDATE SET watch=excluded.watch,started=excluded.started,expires=excluded.expires,updated=NULL,alerted=NULL,notified=NULL,seen=NULL,fresh=NULL,recheck=NULL,hits=NULL,lease=0,status=excluded.status,delivery=NULL,due=NULL",
+    id,JSON.stringify(watch),started,now()+lifetime);
+  const row=await read(db,id);
+  ctx.waitUntil(recheck(db,env,movie.id,id));
+  return {row};
+}
+async function preferWatch(db,env,ctx,id,row,{zone,period,days=[],again=true,classes=[]}){
+  if(!validPrefs(zone,period,days,again,classes))return {detail:"Choose a preferred area, time and days."};
+  const watch={...JSON.parse(row.watch),zone,period,days:[...days].sort((a,b)=>a-b),again,classes};
+  // A wider day choice can match shows that are already on sale. Recheck this watch now.
+  await run(db,"UPDATE alerts SET watch=?,updated=NULL WHERE device=? AND started=?",JSON.stringify(watch),id,row.started);
+  ctx.waitUntil(recheck(db,env,watch.id,id));
+  return {};
+}
+const stopWatch=(db,id)=>run(db,"UPDATE alerts SET watch=NULL,started=NULL,alerted=NULL,notified=NULL,seen=NULL,fresh=NULL,recheck=NULL,hits=NULL,due=NULL,lease=0 WHERE device=?",id);
+const watches={start:startWatch,prefer:preferWatch,stop:stopWatch,state:async(db,row)=>snapshot(row,await checkFor(db,row))};
 // Check one browser's watch right away, outside the shared schedule.
 async function recheck(db,env,movie,device){
   const inventory=new Map();
@@ -346,7 +357,7 @@ export default {
   },
   async scheduled(event,env,ctx){
     // One failing task must not hold back the others or the delivery that follows.
-    const tasks=await Promise.allSettled([tick(env.DB,env),retryPlans(env.DB,env),cleanupChannels(env.DB)]);
+    const tasks=await Promise.allSettled([tick(env.DB,env),retryPlans(env.DB,env),cleanupChannels(env.DB),prepareBot(env)]);
     for(const r of tasks)if(r.status==="rejected")console.error("Scheduled task failed:",r.reason?.stack||r.reason);
     await fanOut(env,ctx?.exports?.Deliver||env.SELF);
   }

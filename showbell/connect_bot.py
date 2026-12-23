@@ -40,7 +40,7 @@ def install(token):
     if result.returncode:
         return "Could not install the Worker secret. Check Wrangler sign-in and retry."
     secret = hashlib.sha256(("showbell-webhook-" + token).encode()).hexdigest()
-    api(token, "setWebhook", url=HOOK, allowed_updates=["message"], secret_token=secret)
+    api(token, "setWebhook", url=HOOK, allowed_updates=["message", "callback_query"], secret_token=secret)
     if api(token, "getWebhookInfo").get("url") != HOOK:
         return "Telegram could not confirm the webhook. Retry setup."
     return "Connected @" + me["username"] + ". On your phone open showbell.pages.dev → Email & Telegram → Connect Telegram → Start. Tap Send test."
